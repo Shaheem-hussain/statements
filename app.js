@@ -421,14 +421,14 @@
     const last = S.settings.lastSync || 0;
     if (Auth.configured() && Date.now() - last > 20 * 3600 * 1000) syncGmail(true);
   }
-  async function syncGmail(auto, full) {
+  async function syncGmail(auto, full) { // full = months to rescan, or falsy
     if (S.sync && S.sync.state === 'work') return;
     S.sync = { state: 'work', msg: 'Connecting to Gmail' }; render();
     const c = { added: 0, locked: 0, skipped: 0, found: 0, why: [] };
     try {
       const tok = await (auto ? Auth.silent() : Auth.token());
       S.sync.msg = 'Looking for statements'; render();
-      const last = S.settings.lastSync, days = full ? 365 : last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
+      const last = S.settings.lastSync, days = full ? Math.min(1460, Math.round(full * 30.5)) : last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
       const r = await Gm.fetchPdfs(tok, { days, seen: full ? {} : S.seen, onFile: async (f) => {
         S.sync.msg = 'Reading ' + f.name; render();
         try { const st = P.parseStatement(await openPdf(f.buf)); await addStatement(st); S.seen[f.key] = 1; c.added++; }
@@ -491,7 +491,7 @@
       h('p', { class: 'sub' }, 'Signed in as ' + (S.session ? S.session.email : '')),
       S.sync && S.sync.state === 'done' || S.settings.lastSync ? h('p', { class: 'sub' }, 'Last fetched from Gmail: ' + new Date(S.settings.lastSync || Date.now()).toLocaleString()) : null,
       form,
-      h('div', { class: 'row' }, btn('Rescan last 12 months', () => syncGmail(false, true), 'btn'), btn('Sign out', signOut, 'link danger')));
+      h('div', { class: 'row' }, [12, 24, 36, 48].map((m) => btn('Rescan ' + m + ' mo', () => syncGmail(false, m))), btn('Sign out', signOut, 'link danger')));
   }
 
   /* ---------- shell ---------- */

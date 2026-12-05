@@ -17,15 +17,17 @@
     (p.parts || []).forEach((c) => pdfParts(c, out));
     return out;
   }
+  // Only issuers the parser supports (sender or text): AMEX, SBI, DIB, Emirates Islamic, ENBD noon/LuLu/account.
+  const KEYS = 'from:(americanexpress OR aexp OR sbicard OR dib.ae OR dubaiislamic OR emiratesislamic OR emiratesnbd OR enbd) OR "american express" OR "sbi card" OR "dubai islamic" OR "emirates islamic" OR "emirates nbd" OR noon OR lulu';
   const SKIP = /payit/i; // wallet statements are not tracked
   // Calls onFile({name,key,buf,from,date}) for each PDF attachment not listed in seen.
   async function fetchPdfs(tok, opts) {
-    const q = 'has:attachment filename:pdf (statement OR estatement OR e-statement OR bill OR card OR amex OR "american express" OR sbi OR noon OR lulu OR emirates OR enbd OR dubai) newer_than:' + opts.days + 'd';
+    const q = 'has:attachment filename:pdf (' + KEYS + ') newer_than:' + opts.days + 'd';
     let ids = [], page = '';
     do {
       const r = await api('/messages?maxResults=50&q=' + encodeURIComponent(q) + (page ? '&pageToken=' + page : ''), tok);
       ids = ids.concat((r.messages || []).map((m) => m.id)); page = r.nextPageToken;
-    } while (page && ids.length < 200);
+    } while (page && ids.length < 1000);
     let n = 0;
     for (const id of ids) {
       const m = await api('/messages/' + id + '?format=full', tok);
