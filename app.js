@@ -300,7 +300,14 @@
       const inP = bt.filter((t) => (!S.month || t.date.slice(0, 7) === S.month) && (!S.from || t.date >= S.from) && (!S.to || t.date <= S.to));
       if (inP.length) {
         const mi = r2(inP.filter((t) => t.dir === 'C').reduce((a, t) => a + t.amount, 0)), mo = r2(inP.filter((t) => t.dir === 'D').reduce((a, t) => a + t.amount, 0)), cp = r2(inP.filter((t) => t.dir === 'D' && t.type === 'card_payment').reduce((a, t) => a + t.amount, 0));
-        flow = card(h('h2', null, 'Account money in and out'), h('div', { class: 'grid3' }, stat('Money in', amt(mi, 'AED')), stat('Money out', amt(-mo, 'AED'), cp ? 'incl. ' + money(cp, 'AED') + ' card payments' : null), stat('Net', amt(r2(mi - mo), 'AED'))), h('div', { class: 'sub' }, 'ENBD account only, every credit and debit in the period.'));
+        const pick = (k) => { S.flowDir = S.flowDir === k ? null : k; render(); };
+        const sbtn = (k, label, val, sub) => h('button', { class: 'stat statbtn' + (S.flowDir === k ? ' on' : ''), type: 'button', 'aria-pressed': String(S.flowDir === k), onclick: () => pick(k) }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, val), sub ? h('div', { class: 'sub' }, sub) : null);
+        const shown = S.flowDir ? inP.filter((t) => t.dir === (S.flowDir === 'in' ? 'C' : 'D')).sort((a, b) => (S.flowDir === 'out' || S.sort !== 'Oldest first' ? (a.date < b.date ? 1 : -1) : (a.date < b.date ? -1 : 1))) : [];
+        flow = card(h('h2', null, 'Account money in and out'), h('div', { class: 'grid3' }, sbtn('in', 'Money in', amt(mi, 'AED'), 'tap to list'), sbtn('out', 'Money out', amt(-mo, 'AED'), cp ? 'incl. ' + money(cp, 'AED') + ' card payments · tap to list' : 'tap to list'), stat('Net', amt(r2(mi - mo), 'AED'))), h('div', { class: 'sub' }, 'ENBD account only, every credit and debit in the period.'),
+          shown.length ? h('div', { class: 'tbl' }, shown.map((t) => h('div', { class: 'tr', role: 'row' },
+            h('div', { class: 'td date' }, dfmt(t.date, true)),
+            h('div', { class: 'td what' }, h('div', { class: 'strong' }, t.desc), h('div', { class: 'sub' }, t.type === 'card_payment' ? 'Card payment' : t.type), whoLine({ ...t, cardKey: 'enbd_account' })),
+            h('div', { class: 'td num' }, amt(t.dir === 'D' ? -t.amount : t.amount, 'AED', t.dir === 'C' ? 'plus' : ''))))) : null);
       }
     }
     const SORTS = ['Newest first', 'Oldest first', 'Largest first', 'Smallest first'], sv = (r) => (r.dir === 'D' ? r.amount : -r.amount);
