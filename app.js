@@ -424,14 +424,14 @@
   async function syncGmail(auto, full) { // full = months to rescan, or falsy
     if (S.sync && S.sync.state === 'work') return;
     S.sync = { state: 'work', msg: 'Connecting to Gmail' }; render();
-    const c = { added: 0, locked: 0, skipped: 0, found: 0, why: [] };
+    const c = { added: 0, same: 0, locked: 0, skipped: 0, found: 0, why: [] };
     try {
       const tok = await (auto ? Auth.silent() : Auth.token());
       S.sync.msg = 'Looking for statements'; render();
       const last = S.settings.lastSync, days = full ? Math.min(1460, Math.round(full * 30.5)) : last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
       const r = await Gm.fetchPdfs(tok, { days, seen: full ? {} : S.seen, onFile: async (f) => {
         S.sync.msg = 'Reading ' + f.name; render();
-        try { const st = P.parseStatement(await openPdf(f.buf)); await addStatement(st); S.seen[f.key] = 1; c.added++; }
+        try { const st = P.parseStatement(await openPdf(f.buf)); const had = S.statements.some((x) => x.id === st.id); await addStatement(st); S.seen[f.key] = 1; if (had) c.same++; else c.added++; }
         catch (e) {
           if (e && e.name === 'PasswordException') { c.locked++; S.uploads.unshift({ name: f.name, state: 'error', needPw: true, buf: f.buf, msg: 'The saved password rules did not open this file. Enter its password below.' }); }
           else { S.seen[f.key] = 1; c.skipped++; c.why.push(f.name + ': ' + ((e && e.message) || 'unreadable')); }
@@ -477,6 +477,7 @@
     if (y.state === 'error') return h('div', { class: 'banner', role: 'alert' }, y.msg);
     const c = y.c, bits = [];
     bits.push(c.added ? 'Added ' + c.added + ' statement' + (c.added > 1 ? 's' : '') : 'No new statements');
+    if (c.same) bits.push(c.same + ' already saved (replaced, not added twice)');
     if (c.locked) bits.push(c.locked + ' need a password (see Upload)');
     if (c.skipped) bits.push(c.skipped + ' other PDF' + (c.skipped > 1 ? 's' : '') + ' skipped');
     bits.push(c.emails + ' email' + (c.emails === 1 ? '' : 's') + ' matched');
