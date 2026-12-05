@@ -297,21 +297,38 @@
   }
 
   /* ---------- ENBD current account ---------- */
-  const NOISE = /^(Date Details|Page \d|MR\.\.|Brought Forward|Confirmation of|is received by|Statement Date|Statement of Account|POST BOX|UNITED ARAB|[؀-ۿ])/i;
+  const NOISE = /^(Date Details|Date Description|Page \d|MR\.\.|Brought Forward|CARRIED FORWARD|Confirmation|Conﬁrmation|is received by|Statement Date|Statement of Account|POST BOX|UNITED ARAB|Emirates NBD Bank|Head Office|Tel \+971|Registered Details|Paid Up|Commercial Registration|Tax Registration|[؀-ۿ])/i;
   function parseBank(L) {
     const txt = L.join('\n');
     const iban = (txt.match(/AE\d{2} (?:\d{4} ){4}\d{3}/) || [''])[0];
-    const per = txt.match(/(\d{2}\/\d{2}\/\d{4}) - (\d{2}\/\d{2}\/\d{4})/);
+    const per = txt.match(/(\d{2}\/\d{2}\/\d{4}) - (\d{2}\/\d{2}\/\d{4})/) || txt.match(/From (\d{2}\/\d{2}\/\d{4}) to (\d{2}\/\d{2}\/\d{4})/);
+    const sdm = txt.match(/Statement Date: (\d{1,2}) ([A-Za-z]{3})[A-Za-z]*,? (\d{4})/);
     const bf = L.map((l) => l.match(new RegExp('^(\\d{2})([A-Z]{3})(\\d{2}) BROUGHT FORWARD ' + AMT + '(Cr|Dr)$'))).find(Boolean);
     const signed = (a, s) => (s === 'Dr' ? -num(a) : num(a));
     let prev = signed(bf[4], bf[5]);
     const opening = prev;
     const recRe = new RegExp('^(\\d{2})([A-Z]{3})(\\d{2}) (.+?) ' + AMT + ' ' + AMT + '(Cr|Dr)$');
     const recs = [];
+    // Two layouts: amounts on the first line (current), or on the last line of the record (older, one page per day).
+    const startRe = /^(\d{2})([A-Z]{3})(\d{2}) (.+)$/, tailRe = /(?:^|\s)([\d,]+\.\d{2}) ([\d,]+\.\d{2})(Cr|Dr)$/;
+    let cur = null, pend = null;
     for (const l of L) {
+      if (/BROUGHT FORWARD|CARRIED FORWARD/i.test(l)) { cur = null; pend = null; continue; }
       const m = l.match(recRe);
-      if (m && m[2] in MON) recs.push({ m, detail: [] });
-      else if (recs.length && !NOISE.test(l) && !/BROUGHT FORWARD/.test(l) && !/^\d{2}[A-Z]{3}\d{2} /.test(l)) recs[recs.length - 1].detail.push(l);
+      if (m && m[2] in MON) { cur = { m, detail: [] }; recs.push(cur); pend = null; continue; }
+      const st = l.match(startRe);
+      if (st && st[2] in MON) { pend = { st, detail: [], done: false }; cur = null; continue; }
+      if (pend && !pend.done) {
+        const t = l.match(tailRe);
+        if (t) {
+          const rest = l.slice(0, l.length - t[0].length).trim();
+          if (rest && !/^AMOUNT$/i.test(rest)) pend.detail.push(rest);
+          recs.push({ m: [null, pend.st[1], pend.st[2], pend.st[3], pend.st[4], t[1], t[2], t[3]], detail: pend.detail });
+          pend.done = true;
+        } else if (!NOISE.test(l)) pend.detail.push(l);
+        continue;
+      }
+      if (cur && !NOISE.test(l)) cur.detail.push(l);
     }
     const txns = [], rowChecks = [];
     for (const r of recs) {
@@ -327,7 +344,8 @@
       else if (/SALARY/.test(kind)) { type = 'income'; desc = 'Salary'; }
       else if (/TELEGRAPHIC/.test(kind)) { type = 'transfer'; desc = 'Telegraphic transfer' + (d ? ' - ' + d.slice(0, 80) : ''); }
       else if (/BANKNET/.test(kind)) { type = 'transfer'; const note = r.detail.find((x) => /^ADVANCE|NOTE|FOR /i.test(x)); desc = 'Mobile transfer - ' + (note || d.slice(0, 80) || 'no details'); }
-      else if (/ATM|CASH WITHDRAWAL|CASH WDL/.test(kind) && dir === 'D') { type = 'cash'; desc = 'Cash withdrawal' + (d ? ' - ' + d.slice(0, 60) : ''); }
+      else if (/SERVICE CHG|CHGS/.test(kind)) { type = 'fee'; desc = kind; }
+      else if (/SWITCH WDL|WDL|WITHDRAWAL/.test(kind) && dir === 'D') { type = 'cash'; desc = 'Cash withdrawal' + (d ? ' - ' + d.slice(0, 60) : ''); }
       else if (/TRANSFER|REMITTANCE|IPI|IPP/.test(kind)) { type = 'transfer'; desc = kind + (d ? ' - ' + d.slice(0, 80) : ''); }
       else if (/CHEQUE BOOK|VALUE ADDED TAX|CHARGE/.test(kind)) { type = 'fee'; desc = kind.replace(/ FOR$/, ''); }
       else if (dir === 'D') desc = kind + (d ? ' - ' + d.slice(0, 80) : '');
@@ -337,10 +355,12 @@
     const D = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), C = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));
     const checks = [
       chk('Opening + credits - debits = closing balance', closing, opening + C - D),
-      { name: 'Every row matches its running-balance change', expected: rowChecks.length, got: rowChecks.filter(Boolean).length, ok: rowChecks.every(Boolean) },
+      { name: 'Every row matches its running-balance change', expected: rowChecks.length, got: rowChecks.filter(Boolean).length, ok: rowChecks.length > 0 && rowChecks.every(Boolean) }, // zero rows never counts as a pass
     ];
-    const summary = { opening, closing, balance: closing, available: closing, stmtDate: per ? dmy(per[2]) : null };
-    return { cardKey: 'enbd_account', last4: iban.slice(-3), refs: [], iban, period: { from: per ? dmy(per[1]) : null, to: per ? dmy(per[2]) : null }, summary, txns, plans: [], checks };
+    const lastDate = txns.length ? txns[txns.length - 1].date : null;
+    const pFrom = per ? dmy(per[1]) : (txns[0] ? txns[0].date : null), pTo = per ? dmy(per[2]) : lastDate;
+    const summary = { opening, closing, balance: closing, available: closing, stmtDate: sdm ? dMonY(sdm[1], sdm[2], sdm[3]) : pTo };
+    return { cardKey: 'enbd_account', last4: iban.slice(-3), refs: [], iban, period: { from: pFrom, to: pTo }, summary, txns, plans: [], checks };
   }
 
   /* ---------- entry point ---------- */

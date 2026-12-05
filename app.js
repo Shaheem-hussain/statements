@@ -79,6 +79,8 @@
         else if (d.id.slice(0, 3) === 'st_') S.statements.push(v);
       });
     } catch (e) { S.storeNote = 'Saving is not available here. Data lasts until you close the app.'; }
+    S.statements.filter((x) => /_null$/.test(x.id)).forEach((x) => remove('st_' + x.id)); // saved by an older version that could not read the layout
+    S.statements = S.statements.filter((x) => !/_null$/.test(x.id));
     S.loaded = true;
     S.locked = !!(S.session && S.pin);
     if (!S.statements.length && !S.profile) S.tab = 'upload';
@@ -328,9 +330,41 @@
     a.href = URL.createObjectURL(new Blob([issueReport(s)], { type: 'text/plain' }));
     a.download = 'issue-' + s.id + '.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
+  /* ---------- coverage: which statements are present, per card and month ---------- */
+  const COVER_ORDER = ['enbd_noon', 'enbd_lulu', 'ei', 'dib', 'amex', 'sbi', 'enbd_account'];
+  function coverKey(s) { // card statements by statement date; the account by the month most of its period falls in
+    if (s.cardKey === 'enbd_account' && s.period.from && s.period.to) return new Date((Date.parse(s.period.from) + Date.parse(s.period.to)) / 2).toISOString().slice(0, 7);
+    return (genDate(s) || '').slice(0, 7);
+  }
+  function coverageCard() {
+    const n = S.covN || 12, keys = {};
+    S.statements.forEach((s) => { const k = coverKey(s); if (k) (keys[s.cardKey] = keys[s.cardKey] || {})[k] = (keys[s.cardKey][k] || []).concat([s]); });
+    const all = [].concat.apply([], Object.keys(keys).map((c) => Object.keys(keys[c]))).sort();
+    const end = (all.length && all[all.length - 1] > todayIso().slice(0, 7) ? all[all.length - 1] : todayIso().slice(0, 7));
+    const months = [];
+    for (let i = n - 1; i >= 0; i--) { const d = new Date(Date.UTC(+end.slice(0, 4), +end.slice(5, 7) - 1 - i, 1)); months.push(d.toISOString().slice(0, 7)); }
+    let missing = 0;
+    const rows = COVER_ORDER.map((c) => {
+      const have = Object.keys(keys[c] || {}).sort(), first = have[0];
+      const cells = months.map((m) => {
+        const f = (keys[c] || {})[m];
+        if (f) { const bad = f.some((x) => !x.ok); return h('td', { class: 'cv ' + (bad ? 'chk' : 'ok'), title: f.length + ' statement' + (f.length > 1 ? 's' : '') + (bad ? ' · needs review' : '') }, bad ? '!' : '✓'); }
+        if (first && m > first) { missing++; return h('td', { class: 'cv miss', title: 'No statement found' }, '✗'); }
+        return h('td', { class: 'cv none', title: first ? 'Before the first statement found' : 'No statement found for this card' }, first ? '·' : '–');
+      });
+      return h('tr', null, h('th', { scope: 'row', class: 'cvl' }, P.CARDS[c].name), cells);
+    });
+    const head = h('tr', null, h('th', null, ''), months.map((m) => h('th', { class: 'cvh' }, mlabel(m, true), h('br'), m.slice(2, 4))));
+    return card(h('div', { class: 'row between' }, h('h2', null, 'Statement coverage'),
+      h('select', { 'aria-label': 'Months shown', onchange: (e) => { S.covN = +e.target.value; render(); } }, [12, 24, 36, 48].map((v) => h('option', { value: v, selected: v === n }, 'Last ' + v + ' months')))),
+      h('div', { class: 'cvwrap' }, h('table', { class: 'cvt' }, h('thead', null, head), h('tbody', null, rows))),
+      h('div', { class: 'sub' }, '✓ found · ! found, needs review · ✗ missing after the first one found · – none yet. ' + (missing ? missing + ' missing. Press Rescan, or add the PDFs by hand.' : 'No gaps.')),
+      h('div', { class: 'note' }, 'Cards are placed by statement date; the account by the month most of its period falls in.'));
+  }
   const genDate = (s) => (s.summary && s.summary.stmtDate) || s.period.to; // statement generation date
   function vCards(D) {
     if (!S.statements.length) return emptyState();
+    const coverage = coverageCard();
     const keys = Array.from(new Set(S.statements.map((s) => s.cardKey)));
     const blocks = keys.map((k) => {
       const sts = S.statements.filter((s) => s.cardKey === k).sort((a, b) => (a.period.to < b.period.to ? 1 : -1));
@@ -354,7 +388,7 @@
             h('div', { class: 'td num' }, amt(t.dir === 'D' ? -t.amount : t.amount, 'AED', t.dir === 'C' ? 'plus' : '')));
         })));
     }
-    return h('div', { class: 'stack' }, bank, h('div', { class: 'grid2' }, blocks));
+    return h('div', { class: 'stack' }, coverage, bank, h('div', { class: 'grid2' }, blocks));
   }
 
   function vSBI(D) {
