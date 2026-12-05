@@ -327,8 +327,18 @@
       ['', 'LINES WITH A DATE AND AMOUNT THAT WERE NOT MATCHED TO A ROW (' + d.unread.length + ')'], d.unread, ['', 'FULL EXTRACTED TEXT (' + d.lines.length + ' lines)'], d.lines);
     return mask(out.flat().join('\n'));
   }
+  const maskTxt = (t) => String(t).replace(/\d{9,}/g, (m) => m.slice(0, 2) + '*'.repeat(m.length - 6) + m.slice(-4)).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]');
+  function keepFail(name, err, lines) { // a few unreadable PDFs from the last scan, for the failure report
+    const F = S.failTexts = S.failTexts || [];
+    if (F.length < 12 && F.filter((x) => x.err === err).length < 3) F.push({ name, err, lines });
+  }
+  function downloadFails() {
+    const t = (S.failTexts || []).map((x) => ['===== FILE: ' + x.name, 'Error: ' + x.err, 'Lines: ' + x.lines.length].concat(x.lines).join('\n')).join('\n\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([maskTxt(t)], { type: 'text/plain' }));
+    a.download = 'scan-failures.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
   function downloadFailure(u) { // read failed: save the error and the extracted text (digit runs masked)
-    const mask = (t) => String(t).replace(/\d{9,}/g, (m) => m.slice(0, 2) + '*'.repeat(m.length - 6) + m.slice(-4)).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]');
+    const mask = maskTxt;
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([mask(['STATEMENT READ FAILURE', 'File: ' + u.name, 'Error: ' + u.err, '', 'FULL EXTRACTED TEXT (' + u.lines.length + ' lines)'].concat(u.lines).join('\n'))], { type: 'text/plain' }));
     a.download = 'read-failure.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -383,7 +393,7 @@
     const bad = (r) => !/^(saved|replaced|already read)/.test(r.result);
     const all = S.logAll, rows = L.rows.filter((r) => all || bad(r));
     return card(h('div', { class: 'row between' }, h('h2', null, 'Last fetch log'), h('div', { class: 'row' },
-      btn(all ? 'Show only problems' : 'Show everything', () => { S.logAll = !all; render(); }, 'link'),
+      (S.failTexts && S.failTexts.length ? btn('Download failed PDFs text', downloadFails, 'link') : null), btn(all ? 'Show only problems' : 'Show everything', () => { S.logAll = !all; render(); }, 'link'),
       btn('Download', () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([logText(L)], { type: 'text/plain' })); a.download = 'fetch-log.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }, 'link'))),
       h('div', { class: 'sub' }, 'Scan on ' + new Date(L.at).toLocaleString() + ', ' + L.days + ' days back, ' + L.rows.length + ' files or emails, ' + L.rows.filter(bad).length + ' problems. Contains senders and subjects.'),
       rows.length ? h('div', { class: 'tbl' }, rows.slice(0, 120).map((r) => h('div', { class: 'tr' }, h('div', { class: 'td date' }, dt(r.date)),
@@ -534,16 +544,18 @@
     if (S.sync && S.sync.state === 'work') return;
     S.sync = { state: 'work', msg: 'Connecting to Gmail' }; render();
     const c = { added: 0, same: 0, locked: 0, skipped: 0, found: 0, why: [] };
+    S.failTexts = [];
     try {
       const tok = await (auto ? Auth.silent() : Auth.token());
       syncMsg('Looking for statements');
       const last = S.settings.lastSync, days = full ? Math.min(1460, Math.round(full * 30.5)) : last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
       const r = await Gm.fetchPdfs(tok, { days, seen: full ? {} : S.seen, onFile: async (f) => {
         syncMsg('Reading ' + f.name);
-        try { const st = P.parseStatement(await openPdf(f.buf)); const had = S.statements.some((x) => x.id === st.id); await addStatement(st); S.seen[f.key] = 1; if (had) c.same++; else c.added++; return (had ? 'replaced ' : 'saved ') + st.id + (st.ok ? '' : ' (needs review)'); }
+        let pages = null;
+        try { pages = await openPdf(f.buf); const st = P.parseStatement(pages); const had = S.statements.some((x) => x.id === st.id); await addStatement(st); S.seen[f.key] = 1; if (had) c.same++; else c.added++; return (had ? 'replaced ' : 'saved ') + st.id + (st.ok ? '' : ' (needs review)'); }
         catch (e) {
           if (e && e.name === 'PasswordException') { c.locked++; S.uploads.unshift({ name: f.name, state: 'error', needPw: true, buf: f.buf, msg: 'The saved password rules did not open this file. Enter its password below.' }); return 'LOCKED: password not accepted'; }
-          else { S.seen[f.key] = 1; c.skipped++; c.why.push(f.name + ': ' + ((e && e.message) || 'unreadable')); return 'NOT READ: ' + ((e && e.message) || 'unreadable'); }
+          else { if (pages) keepFail(f.name, (e && e.message) || 'unreadable', pages.flat()); S.seen[f.key] = 1; c.skipped++; c.why.push(f.name + ': ' + ((e && e.message) || 'unreadable')); return 'NOT READ: ' + ((e && e.message) || 'unreadable'); }
         }
       } });
       c.found = r.files; c.emails = r.messages;
