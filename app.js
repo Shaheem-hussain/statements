@@ -144,10 +144,10 @@
     el.addEventListener('pointerenter', show); el.addEventListener('focus', show);
     el.addEventListener('pointerleave', () => { tip.style.display = 'none'; }); el.addEventListener('blur', () => { tip.style.display = 'none'; });
   }
-  function hbars(items, ccy, total) {
+  function hbars(items, ccy, total, onPick, selLabel) {
     const max = Math.max.apply(null, items.map((i) => Math.abs(i.v)).concat([1]));
     return h('div', { class: 'hbars' }, items.map((i) => {
-      const row = h('div', { class: 'hrow', tabindex: '0' },
+      const row = h('div', Object.assign({ class: 'hrow' + (onPick ? ' pick' : '') + (selLabel === i.label ? ' sel' : ''), tabindex: '0' }, onPick ? { role: 'button', 'aria-pressed': String(selLabel === i.label), onclick: () => onPick(i.label), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onPick(i.label); } } } : {}),
         h('div', { class: 'hlab' }, i.label),
         h('div', { class: 'htrack' }, h('div', { class: 'hfill', style: 'width:' + Math.max(1.5, (Math.abs(i.v) / max) * 100) + '%' })),
         h('div', { class: 'hval' }, amt(i.v, ccy), total ? h('span', { class: 'pct' }, Math.round((Math.abs(i.v) / total) * 100) + '%') : null));
@@ -229,7 +229,7 @@
       add(spend, card(h('div', { class: 'row between' }, h('h2', null, 'Spending in ' + mlabel(sel)), h('div', { class: 'k' }, 'AED, by transaction date')),
         h('div', { class: 'big' }, amt(total, 'AED')),
         monthPrev(months, sel, D),
-        cats.length ? hbars(cats.map((c) => ({ label: c.cat, v: c.v })), 'AED', total) : h('p', { class: 'sub' }, 'No spending in this month.'),
+        cats.length ? hbars(cats.map((c) => ({ label: c.cat, v: c.v })), 'AED', total, (cat) => { S.tab = 'spending'; S.month = sel; S.from = ''; S.to = ''; S.cat = cat; S.card = 'All'; S.q = ''; S.limit = 40; render(); toTxns(); }) : h('p', { class: 'sub' }, 'No spending in this month.'),
         trend.length > 1 ? h('div', null, h('div', { class: 'k mt' }, 'Month by month'), columns(trend, 'AED', sel, (k) => { S.month = k; render(); })) : null,
         h('div', { class: 'note' }, 'Statement cycles differ per card, so the newest month can be partly filled until every card has a later statement.')));
     }
@@ -269,7 +269,8 @@
     const cardsIn = Array.from(new Set(rows.map((r) => r.cardKey)));
     const f = rows.filter((r) => (!S.month || r.month === S.month) && (!S.from || r.date >= S.from) && (!S.to || r.date <= S.to) && (S.cat === 'All' || r.category === S.cat) && (S.card === 'All' || r.cardKey === S.card) && (!S.q || (r.merchant + ' ' + r.desc).toUpperCase().includes(S.q.toUpperCase())));
     const total = r2(f.reduce((a, r) => a + (r.dir === 'D' ? r.amount : -r.amount), 0));
-    const ct = catTotals(f);
+    const ct = catTotals(rows.filter((r) => (!S.month || r.month === S.month) && (!S.from || r.date >= S.from) && (!S.to || r.date <= S.to) && (S.card === 'All' || r.cardKey === S.card) && (!S.q || (r.merchant + ' ' + r.desc).toUpperCase().includes(S.q.toUpperCase())))); // all categories in the chosen period, so the chart stays usable while one is selected
+    const pickCat = (cat) => { S.cat = S.cat === cat ? 'All' : cat; S.limit = 40; render(); if (S.cat !== 'All') toTxns(); };
     const merch = {}; f.forEach((r) => { merch[r.merchant] = (merch[r.merchant] || 0) + (r.dir === 'D' ? r.amount : -r.amount); });
     const top = Object.keys(merch).map((m) => ({ label: m, v: r2(merch[m]) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v).slice(0, 8);
     const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Month' }, [h('button', { class: 'chip' + (!S.month ? ' on' : ''), onclick: () => { S.month = null; S.from = ''; S.to = ''; render(); } }, 'All')].concat(months.map((m) => h('button', { class: 'chip' + (S.month === m ? ' on' : ''), onclick: () => { S.month = m; S.from = ''; S.to = ''; render(); } }, mlabel(m, true) + ' ' + m.slice(2, 4)))));
@@ -292,12 +293,13 @@
     return h('div', { class: 'stack' },
       card(chips, range, filters, h('div', { class: 'row between mt' }, h('div', null, h('div', { class: 'k' }, (hasRange ? (S.from ? dfmt(S.from, true) : 'Start') + ' to ' + (S.to ? dfmt(S.to, true) : 'today') : S.month ? mlabel(S.month) : 'All months') + (S.cat !== 'All' ? ' · ' + S.cat : '')), h('div', { class: 'big' }, amt(total, ccy))), h('div', { class: 'k' }, f.length + ' transactions'))),
       hasRange && ct.length ? card(h('div', { class: 'k' }, 'Most spent on'), h('div', { class: 'big' }, ct[0].cat), h('div', { class: 'sub' }, money(ct[0].v, ccy) + ' of ' + money(total, ccy) + ' (' + Math.round((ct[0].v / Math.max(total, 1)) * 100) + '%)' + (top.length ? ' · biggest merchant ' + top[0].label + ', ' + money(top[0].v, ccy) : ''))) : null,
-      ct.length ? card(h('h2', null, 'By category'), hbars(ct.map((c) => ({ label: c.cat, v: c.v })), ccy, ct.reduce((a, c) => a + c.v, 0))) : null,
+      ct.length ? card(h('div', { class: 'row between' }, h('h2', null, 'By category'), S.cat !== 'All' ? btn('Show all categories', () => { S.cat = 'All'; render(); }, 'link') : h('span', { class: 'sub' }, 'Tap a category to see its transactions')), hbars(ct.map((c) => ({ label: c.cat, v: c.v })), ccy, ct.reduce((a, c) => a + c.v, 0), pickCat, S.cat)) : null,
       top.length ? card(h('h2', null, 'Top merchants'), hbars(top, ccy, 0)) : null,
-      card(h('h2', null, 'Transactions'), f.length ? table : h('p', { class: 'sub' }, 'Nothing matches these filters.'),
+      card(h('h2', { id: 'txns' }, S.cat !== 'All' ? S.cat + ' transactions' : 'Transactions'), f.length ? table : h('p', { class: 'sub' }, 'Nothing matches these filters.'),
         f.length > S.limit ? btn('Show more', () => { S.limit += 60; render(); }, 'link') : null,
         h('div', { class: 'note' }, 'Changing a category applies to every transaction from that merchant and is remembered.')));
   }
+  function toTxns() { setTimeout(() => { const e = document.getElementById('txns'); if (e) e.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 60); }
   function vSpending(D) { if (!S.statements.length) return emptyState(); S._ccy = 'AED'; return spendingView(D, 'AED', null); }
 
   function vPlans(D) {
