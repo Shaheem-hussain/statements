@@ -104,13 +104,8 @@
     (p.sbi || '').split(/[\s,]+/).filter(Boolean).forEach((l) => out.push({ id: 'sbi', pw: dd + mm + yyyy + l }));
     return out;
   }
-  // SBI file names start with the card number: use its last 4 digits with the DOB rule.
-  function sbiFromName(name) {
-    const m = (name || '').match(/^(\d{12,19})_/), d = S.profile && (S.profile.dob || '').match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-    return m && d ? pad(+d[1]) + pad(+d[2]) + d[3] + m[1].slice(-4) : null;
-  }
-  async function openPdf(buf, extra, name) {
-    const tries = [undefined].concat(extra ? [extra] : candidates(S.profile).map((c) => c.pw).concat(sbiFromName(name) || []));
+  async function openPdf(buf, extra) {
+    const tries = [undefined].concat(extra ? [extra] : candidates(S.profile).map((c) => c.pw));
     let last;
     for (const pw of tries) {
       try { return await P.extractPages(window.pdfjsLib, new Uint8Array(buf.slice(0)), pw); }
@@ -131,7 +126,7 @@
       buf = buf || (await file.arrayBuffer());
       item.buf = buf;
       if (!window.pdfjsLib) throw new Error('The PDF reader did not load. Check your connection and reload.');
-      const pages = await openPdf(buf, manualPw, file && file.name);
+      const pages = await openPdf(buf, manualPw);
       const st = P.parseStatement(pages);
       item.stmt = st; item.state = st.ok ? 'ok' : 'warn';
       await addStatement(st);
@@ -537,7 +532,7 @@
       const last = S.settings.lastSync, days = full ? Math.min(1460, Math.round(full * 30.5)) : last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
       const r = await Gm.fetchPdfs(tok, { days, seen: full ? {} : S.seen, onFile: async (f) => {
         syncMsg('Reading ' + f.name);
-        try { const st = P.parseStatement(await openPdf(f.buf, undefined, f.name)); const had = S.statements.some((x) => x.id === st.id); await addStatement(st); S.seen[f.key] = 1; if (had) c.same++; else c.added++; return (had ? 'replaced ' : 'saved ') + st.id + (st.ok ? '' : ' (needs review)'); }
+        try { const st = P.parseStatement(await openPdf(f.buf)); const had = S.statements.some((x) => x.id === st.id); await addStatement(st); S.seen[f.key] = 1; if (had) c.same++; else c.added++; return (had ? 'replaced ' : 'saved ') + st.id + (st.ok ? '' : ' (needs review)'); }
         catch (e) {
           if (e && e.name === 'PasswordException') { c.locked++; S.uploads.unshift({ name: f.name, state: 'error', needPw: true, buf: f.buf, msg: 'The saved password rules did not open this file. Enter its password below.' }); return 'LOCKED: password not accepted'; }
           else { S.seen[f.key] = 1; c.skipped++; c.why.push(f.name + ': ' + ((e && e.message) || 'unreadable')); return 'NOT READ: ' + ((e && e.message) || 'unreadable'); }
