@@ -54,10 +54,13 @@
     for (const x of r.messages || []) {
       const m = await api('/messages/' + x.id + '?format=full', tok), files = [];
       (function walk(p) { if (p.filename) files.push(p.filename); (p.parts || []).forEach(walk); })(m.payload);
-      rows.push({ date: +m.internalDate || 0, from: hdr(m, 'from'), subject: hdr(m, 'subject'), files });
+      rows.push({ id: x.id, date: +m.internalDate || 0, from: hdr(m, 'from'), subject: hdr(m, 'subject'), files, pdfs: pdfParts(m.payload, []).map((p) => ({ name: p.filename, attId: p.body.attachmentId, data: p.body.data })) });
     }
     return rows;
   }
+  async function getPdf(tok, id, f) { // f = {attId, data}
+    return toBuf(f.data ? f.data : (await api('/messages/' + id + '/attachments/' + f.attId, tok)).data);
+  }
   function hdr(m, name) { return ((m.payload.headers || []).find((x) => x.name.toLowerCase() === name) || {}).value || ''; }
-  window.PwaGmail = { fetchPdfs, probe };
+  window.PwaGmail = { fetchPdfs, probe, getPdf };
 })();
