@@ -1,0 +1,522 @@
+(function () {
+  'use strict';
+  const P = window.StatementParsers, A = window.TrackerAnalytics;
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const pad = (n) => String(n).padStart(2, '0');
+  const r2 = (x) => Math.round(x * 100) / 100;
+
+  /* ---------- tiny DOM helpers (all text via textContent) ---------- */
+  function h(tag, a) {
+    const e = document.createElement(tag);
+    if (a) for (const k in a) {
+      const v = a[k];
+      if (v == null || v === false) continue;
+      if (k === 'class') e.className = v;
+      else if (k === 'style') e.style.cssText = v;
+      else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : v);
+    }
+    for (let i = 2; i < arguments.length; i++) add(e, arguments[i]);
+    return e;
+  }
+  function add(e, c) {
+    if (c == null || c === false) return;
+    if (Array.isArray(c)) c.forEach((x) => add(e, x));
+    else e.append(c.nodeType ? c : document.createTextNode(String(c)));
+  }
+  const NS = 'http://www.w3.org/2000/svg';
+  function sv(tag, a) {
+    const e = document.createElementNS(NS, tag);
+    if (a) for (const k in a) e.setAttribute(k, a[k]);
+    for (let i = 2; i < arguments.length; i++) add(e, arguments[i]);
+    return e;
+  }
+
+  /* ---------- formatting ---------- */
+  const nf = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const nfIN = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  function money(n, ccy) { const v = Math.abs(n); return (n < 0 ? '−' : '') + (ccy === 'INR' ? '₹' + nfIN.format(v) : 'AED ' + nf.format(v)); }
+  const amt = (n, ccy, cls) => h('span', { class: 'amt ' + (cls || '') }, money(n, ccy));
+  function dfmt(iso, y) { if (!iso) return '—'; const d = new Date(iso + 'T00:00:00Z'); return d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + (y ? ' ' + d.getUTCFullYear() : ''); }
+  function mlabel(ym, short) { const [y, m] = ym.split('-'); return (short ? MONTHS[+m - 1] : MONTHS_LONG[+m - 1]) + (short ? '' : ' ' + y); }
+  function todayIso() { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+
+  /* ---------- identity colors (fixed per card: categorical slots in order) ---------- */
+  const CARD_SLOT = { enbd_noon: 1, enbd_lulu: 2, ei: 3, dib: 4, amex: 5, sbi: 6, enbd_account: 7 };
+  const cardDot = (k) => h('span', { class: 'dot', style: 'background:var(--s' + (CARD_SLOT[k] || 8) + ')' });
+  const CAT_SLOT = { Remittance: 1, Installments: 2, Groceries: 3, Fuel: 4, Dining: 5, Travel: 6, Insurance: 7 };
+
+  /* ---------- state ---------- */
+  const S = {
+    tab: 'overview', from: '', to: '', month: null, cat: 'All', card: 'All', q: '', limit: 40,
+    statements: [], overrides: {}, manualPaid: {}, settings: { inrRate: '' }, profile: null, seen: {}, session: null, pin: null, locked: false, sync: null,
+    persist: true, storeNote: '', loaded: false, uploads: [], hide: false, gate: '',
+  };
+  try { S.hide = localStorage.getItem('hide') === '1'; } catch (e) { /* storage may be unavailable */ }
+
+  /* ---------- persistence (IndexedDB on this device) ---------- */
+  const DB = window.PwaStore;
+  let chain = Promise.resolve();
+  function save(id, data) {
+    const body = JSON.parse(JSON.stringify(data));
+    chain = chain.then(() => DB.set(id, body)).catch(() => { S.storeNote = 'Could not save on this device. Changes last until you close the app.'; render(); });
+    return chain;
+  }
+  function remove(id) { chain = chain.then(() => DB.del(id)).catch(() => {}); return chain; }
+  async function initStore() {
+    try {
+      const docs = await DB.all();
+      docs.forEach((d) => {
+        const v = d.data;
+        if (d.id === 'profile') S.profile = v;
+        else if (d.id === 'rules') S.overrides = v.map || {};
+        else if (d.id === 'paid') S.manualPaid = v.map || {};
+        else if (d.id === 'settings') S.settings = Object.assign(S.settings, v);
+        else if (d.id === 'seen') S.seen = v.map || {};
+        else if (d.id === 'session') S.session = v;
+        else if (d.id === 'pin') S.pin = v;
+        else if (d.id.slice(0, 3) === 'st_') S.statements.push(v);
+      });
+    } catch (e) { S.storeNote = 'Saving is not available here. Data lasts until you close the app.'; }
+    S.loaded = true;
+    S.locked = !!(S.session && S.pin);
+    if (!S.statements.length && !S.profile) S.tab = 'upload';
+    render();
+    if (S.session && !S.locked) afterUnlock();
+  }
+
+  /* ---------- passwords ---------- */
+  function candidates(p) {
+    if (!p) return [];
+    const n = (p.first || '').replace(/[^A-Za-z]/g, '').slice(0, 4);
+    const m = (p.dob || '').match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+    if (!n || !m) return [];
+    const dd = pad(+m[1]), mm = pad(+m[2]), yyyy = m[3];
+    const out = [
+      { id: 'enbd', pw: n.toUpperCase() + dd + mm },
+      { id: 'amex', pw: dd + mm + yyyy },
+    ];
+    if (p.mobile) out.push({ id: 'dib', pw: n.toLowerCase() + p.mobile });
+    (p.sbi || '').split(/[\s,]+/).filter(Boolean).forEach((l) => out.push({ id: 'sbi', pw: dd + mm + yyyy + l }));
+    return out;
+  }
+  async function openPdf(buf, extra) {
+    const tries = [undefined].concat(extra ? [extra] : candidates(S.profile).map((c) => c.pw));
+    let last;
+    for (const pw of tries) {
+      try { return await P.extractPages(window.pdfjsLib, new Uint8Array(buf.slice(0)), pw); }
+      catch (e) { if (e && e.name === 'PasswordException') { last = e; continue; } throw e; }
+    }
+    throw last || new Error('Could not open the file');
+  }
+
+  /* ---------- upload ---------- */
+  async function handleFiles(files) {
+    for (const f of Array.from(files)) await processFile(f);
+  }
+  async function processFile(file, buf, manualPw, item) {
+    item = item || { name: file.name, state: 'work', msg: 'Reading' };
+    if (!S.uploads.includes(item)) S.uploads.unshift(item);
+    item.state = 'work'; render();
+    try {
+      buf = buf || (await file.arrayBuffer());
+      item.buf = buf;
+      if (!window.pdfjsLib) throw new Error('The PDF reader did not load. Check your connection and reload.');
+      const pages = await openPdf(buf, manualPw);
+      const st = P.parseStatement(pages);
+      item.stmt = st; item.state = st.ok ? 'ok' : 'warn';
+      const i = S.statements.findIndex((x) => x.id === st.id);
+      if (i >= 0) S.statements[i] = st; else S.statements.push(st);
+      await save('st_' + st.id, st);
+      delete item.buf;
+    } catch (e) {
+      item.state = 'error';
+      item.needPw = e && e.name === 'PasswordException';
+      item.msg = item.needPw ? 'The saved password rules did not open this file. Enter its password below.' : (e && e.message) || 'Could not read this file';
+    }
+    render();
+  }
+  function saveProfile(p) { S.profile = p; return save('profile', p); }
+
+  /* ---------- chart bits ---------- */
+  const tip = h('div', { class: 'tip', role: 'status' });
+  function tipOn(el, text) {
+    const show = (ev) => { tip.textContent = text; tip.style.display = 'block'; const r = el.getBoundingClientRect(); tip.style.left = Math.min(window.innerWidth - 150, Math.max(8, r.left + r.width / 2 - 70)) + 'px'; tip.style.top = Math.max(8, r.top - 34) + 'px'; };
+    el.addEventListener('pointerenter', show); el.addEventListener('focus', show);
+    el.addEventListener('pointerleave', () => { tip.style.display = 'none'; }); el.addEventListener('blur', () => { tip.style.display = 'none'; });
+  }
+  function hbars(items, ccy, total) {
+    const max = Math.max.apply(null, items.map((i) => Math.abs(i.v)).concat([1]));
+    return h('div', { class: 'hbars' }, items.map((i) => {
+      const row = h('div', { class: 'hrow', tabindex: '0' },
+        h('div', { class: 'hlab' }, i.label),
+        h('div', { class: 'htrack' }, h('div', { class: 'hfill', style: 'width:' + Math.max(1.5, (Math.abs(i.v) / max) * 100) + '%' })),
+        h('div', { class: 'hval' }, amt(i.v, ccy), total ? h('span', { class: 'pct' }, Math.round((Math.abs(i.v) / total) * 100) + '%') : null));
+      tipOn(row, i.label + ': ' + money(i.v, ccy) + (total ? ' (' + Math.round((Math.abs(i.v) / total) * 100) + '%)' : ''));
+      return row;
+    }));
+  }
+  function columns(items, ccy, sel, onPick) {
+    const max = Math.max.apply(null, items.map((i) => i.v).concat([1])), W = 100 / Math.max(items.length, 1);
+    const wrap = h('div', { class: 'cols' });
+    items.forEach((i) => {
+      const b = h('button', { class: 'col' + (i.key === sel ? ' sel' : ''), 'aria-label': i.label + ' ' + money(i.v, ccy), onclick: () => onPick(i.key) },
+        h('span', { class: 'colbar', style: 'height:' + Math.max(3, (i.v / max) * 100) + '%' }), h('span', { class: 'collab' }, i.label));
+      tipOn(b, i.label + ': ' + money(i.v, ccy));
+      wrap.append(b);
+    });
+    return wrap;
+  }
+  function segBar(parts, ccy) { // part-to-whole, <= 6 segments, 2px gaps
+    const total = parts.reduce((a, p) => a + p.v, 0) || 1;
+    const bar = h('div', { class: 'seg' });
+    parts.forEach((p) => { const s = h('span', { class: 'segp', style: 'flex:' + p.v + ';background:var(--s' + p.slot + ')', tabindex: '0' }); tipOn(s, p.label + ': ' + money(p.v, ccy)); bar.append(s); });
+    const leg = h('div', { class: 'segleg' }, parts.map((p) => h('span', { class: 'lg' }, h('span', { class: 'dot', style: 'background:var(--s' + p.slot + ')' }), p.label + ' ', amt(p.v, ccy))));
+    return h('div', null, bar, leg);
+  }
+
+  /* ---------- components ---------- */
+  const STATUS = {
+    late: { cls: 'bad', icon: '!', t: 'Past due' }, today: { cls: 'warn', icon: '●', t: 'Due today' }, upcoming: { cls: 'mute', icon: '○', t: 'Upcoming' },
+    paid: { cls: 'good', icon: '✓', t: 'Paid' }, partial: { cls: 'warn', icon: '◐', t: 'Part-paid' }, clear: { cls: 'good', icon: '✓', t: 'Nothing due' },
+  };
+  const pill = (st) => { const s = STATUS[st] || STATUS.upcoming; return h('span', { class: 'pill ' + s.cls }, h('span', { 'aria-hidden': 'true' }, s.icon), s.t); };
+  const card = (...kids) => h('section', { class: 'card' }, kids);
+  const stat = (label, val, sub) => h('div', { class: 'stat' }, h('div', { class: 'k' }, label), h('div', { class: 'v' }, val), sub ? h('div', { class: 'sub' }, sub) : null);
+  const btn = (label, fn, cls) => h('button', { class: 'btn ' + (cls || ''), type: 'button', onclick: fn }, label);
+
+  function dueWhen(d) {
+    if (d.status === 'late') return Math.abs(d.daysTo) + (Math.abs(d.daysTo) === 1 ? ' day' : ' days') + ' ago';
+    if (d.daysTo === 0) return 'today';
+    return 'in ' + d.daysTo + (d.daysTo === 1 ? ' day' : ' days');
+  }
+
+  function emptyState() {
+    return card(h('h2', null, 'Add your first statement'),
+      h('p', { class: 'lead' }, 'Drop in a card or bank statement PDF. It is unlocked and read in this browser, and only the parsed rows are saved.'),
+      h('p', null, 'Supported: ENBD (noon, LuLu and account), Emirates Islamic, DIB, AMEX and SBI.'),
+      btn('Fetch from Gmail', () => syncGmail(false), 'primary'), btn('Add PDFs by hand', () => { S.tab = 'upload'; render(); }));
+  }
+
+  /* ---------- views ---------- */
+  function vOverview(D) {
+    if (!S.statements.length) return emptyState();
+    const aed = D.dues.filter((d) => d.ccy === 'AED'), inr = D.dues.filter((d) => d.ccy === 'INR');
+    const owing = aed.filter((d) => d.remaining > 0.005);
+    const late = owing.filter((d) => d.status === 'late').length, tod = owing.filter((d) => d.status === 'today').length;
+    const parts = owing.slice().sort((a, b) => b.remaining - a.remaining).map((d) => ({ label: d.name, v: d.remaining, slot: CARD_SLOT[d.cardKey] || 8 }));
+    const hero = card(
+      h('div', { class: 'k' }, 'Billed and unpaid on AED cards'),
+      h('div', { class: 'hero' }, amt(D.billedDue, 'AED')),
+      h('div', { class: 'sub' }, [late ? late + ' past due' : null, tod ? tod + ' due today' : null, owing.length - late - tod ? (owing.length - late - tod) + ' upcoming' : null].filter(Boolean).join('  ·  ') || 'Everything is settled'),
+      parts.length ? segBar(parts, 'AED') : null,
+      inr.length && inr[0].remaining > 0 ? h('div', { class: 'inr-line' }, 'SBI (separate, INR): ', amt(inr[0].remaining, 'INR'), ' due ' + dfmt(inr[0].due)) : null,
+      D.bank ? h('div', { class: 'cover' }, 'ENBD account was ', amt(D.bank.summary.closing, 'AED'), ' on ' + dfmt(D.bank.period.to) + '. After these dues: ', amt(D.bank.summary.closing - D.billedDue, 'AED'), '.') : null,
+      h('div', { class: 'note' }, 'Payment status comes from statements you have uploaded. Mark a card paid in Dues if you settled it outside them.'));
+
+    const next = card(h('div', { class: 'row between' }, h('h2', null, 'Next up'), btn('All dues', () => { S.tab = 'dues'; render(); }, 'link')),
+      h('div', { class: 'list' }, D.dues.filter((d) => d.remaining > 0.005).slice(0, 4).map((d) => h('div', { class: 'li' },
+        h('div', { class: 'li-main' }, cardDot(d.cardKey), h('div', null, h('div', { class: 'strong' }, d.name), h('div', { class: 'sub' }, 'Due ' + dfmt(d.due) + ' · ' + dueWhen(d)))),
+        h('div', { class: 'li-end' }, amt(d.remaining, d.ccy), pill(d.status))))));
+
+    const months = monthsFor('AED');
+    const sel = S.month && months.includes(S.month) ? S.month : months[months.length - 1];
+    const spend = h('div', null);
+    if (sel) {
+      const rowsM = D.spend.filter((r) => r.ccy === 'AED' && r.month === sel && !isNonSpendFilter(r));
+      const total = r2(rowsM.reduce((a, r) => a + (r.dir === 'D' ? r.amount : -r.amount), 0));
+      const cats = catTotals(rowsM).slice(0, 7);
+      const trend = months.slice(-6).map((m) => ({ key: m, label: mlabel(m, true), v: Math.max(0, D.byMonth['AED|' + m] || 0) }));
+      add(spend, card(h('div', { class: 'row between' }, h('h2', null, 'Spending in ' + mlabel(sel)), h('div', { class: 'k' }, 'AED, by transaction date')),
+        h('div', { class: 'big' }, amt(total, 'AED')),
+        monthPrev(months, sel, D),
+        cats.length ? hbars(cats.map((c) => ({ label: c.cat, v: c.v })), 'AED', total) : h('p', { class: 'sub' }, 'No spending in this month.'),
+        trend.length > 1 ? h('div', null, h('div', { class: 'k mt' }, 'Month by month'), columns(trend, 'AED', sel, (k) => { S.month = k; render(); })) : null,
+        h('div', { class: 'note' }, 'Statement cycles differ per card, so the newest month can be partly filled until every card has a later statement.')));
+    }
+    const commit = D.plans.length ? card(h('div', { class: 'row between' }, h('h2', null, 'Fixed monthly installments'), btn('Plans', () => { S.tab = 'plans'; render(); }, 'link')),
+      h('div', { class: 'big' }, amt(D.commitment, 'AED')), h('div', { class: 'sub' }, D.plans.length + ' plans across ' + new Set(D.plans.map((p) => p.cardKey)).size + ' cards. The last one ends ' + mlabel(D.plans.map((p) => p.endMonth).sort().pop()) + '.')) : null;
+    return h('div', { class: 'stack' }, hero, next, spend, commit);
+  }
+  function isNonSpendFilter() { return false; }
+  function monthsFor(ccy) { const set = new Set(); for (const k in (S._D ? S._D.byMonth : {})) { const [c, m] = k.split('|'); if (c === ccy) set.add(m); } return Array.from(set).sort(); }
+  function monthPrev(months, sel, D) {
+    const i = months.indexOf(sel); if (i < 1) return null;
+    const cur = D.byMonth['AED|' + sel] || 0, prev = D.byMonth['AED|' + months[i - 1]] || 0, diff = r2(cur - prev);
+    return h('div', { class: 'sub' }, (diff >= 0 ? 'Up ' : 'Down ') + money(Math.abs(diff), 'AED') + ' on ' + mlabel(months[i - 1]));
+  }
+  function catTotals(rows) {
+    const m = {}; rows.forEach((r) => { m[r.category] = (m[r.category] || 0) + (r.dir === 'D' ? r.amount : -r.amount); });
+    return Object.keys(m).map((cat) => ({ cat, v: r2(m[cat]) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v);
+  }
+
+  function vDues(D) {
+    if (!S.statements.length) return emptyState();
+    const cards = D.dues.map((d) => card(
+      h('div', { class: 'row between' }, h('div', { class: 'li-main' }, cardDot(d.cardKey), h('div', null, h('h3', null, d.name), h('div', { class: 'sub' }, 'Statement ' + dfmt(d.stmtDate, true)))), pill(d.status)),
+      h('div', { class: 'grid3' }, stat('Total due', amt(d.totalDue, d.ccy)), stat('Minimum', amt(d.minDue, d.ccy)), stat('Due date', dfmt(d.due, true), d.totalDue > 0 ? dueWhen(d) : null)),
+      d.limit ? h('div', null, h('div', { class: 'meter', role: 'img', 'aria-label': Math.round(d.utilization * 100) + '% of limit used' }, h('span', { style: 'width:' + Math.round(d.utilization * 100) + '%' })), h('div', { class: 'sub' }, Math.round(d.utilization * 100) + '% of ' + money(d.limit, d.ccy) + ' limit used')) : null,
+      d.totalDue > 0 ? h('div', { class: 'row' }, h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!S.manualPaid[d.stmtId], onchange: (e) => { S.manualPaid[d.stmtId] = e.target.checked; save('paid', { map: S.manualPaid }); render(); } }), 'I paid this outside the statements I uploaded')) : null));
+    return h('div', { class: 'stack' }, h('div', { class: 'grid2' }, cards));
+  }
+
+  function filterRows(D, ccy, cardKeys) {
+    return D.rows.filter((r) => r.ccy === ccy && r.spend && (!cardKeys || cardKeys.includes(r.cardKey)));
+  }
+  function spendingView(D, ccy, cardKeys) {
+    let rows = filterRows(D, ccy, cardKeys);
+    const months = Array.from(new Set(rows.map((r) => r.month))).sort();
+    const cats = Array.from(new Set(rows.map((r) => r.category))).sort();
+    const cardsIn = Array.from(new Set(rows.map((r) => r.cardKey)));
+    const f = rows.filter((r) => (!S.month || r.month === S.month) && (!S.from || r.date >= S.from) && (!S.to || r.date <= S.to) && (S.cat === 'All' || r.category === S.cat) && (S.card === 'All' || r.cardKey === S.card) && (!S.q || (r.merchant + ' ' + r.desc).toUpperCase().includes(S.q.toUpperCase())));
+    const total = r2(f.reduce((a, r) => a + (r.dir === 'D' ? r.amount : -r.amount), 0));
+    const ct = catTotals(f);
+    const merch = {}; f.forEach((r) => { merch[r.merchant] = (merch[r.merchant] || 0) + (r.dir === 'D' ? r.amount : -r.amount); });
+    const top = Object.keys(merch).map((m) => ({ label: m, v: r2(merch[m]) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v).slice(0, 8);
+    const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Month' }, [h('button', { class: 'chip' + (!S.month ? ' on' : ''), onclick: () => { S.month = null; S.from = ''; S.to = ''; render(); } }, 'All')].concat(months.map((m) => h('button', { class: 'chip' + (S.month === m ? ' on' : ''), onclick: () => { S.month = m; S.from = ''; S.to = ''; render(); } }, mlabel(m, true) + ' ' + m.slice(2, 4)))));
+    const hasRange = !!(S.from || S.to);
+    const setRange = (k, v) => { S[k] = v; S.month = null; S.limit = 40; render(); };
+    const range = h('div', { class: 'filters range' },
+      h('label', { class: 'fld' }, h('span', { class: 'k' }, 'From'), h('input', { type: 'date', value: S.from, max: S.to || undefined, 'aria-label': 'From date', onchange: (e) => setRange('from', e.target.value) })),
+      h('label', { class: 'fld' }, h('span', { class: 'k' }, 'To'), h('input', { type: 'date', value: S.to, min: S.from || undefined, 'aria-label': 'To date', onchange: (e) => setRange('to', e.target.value) })),
+      hasRange ? btn('Clear dates', () => { S.from = ''; S.to = ''; render(); }, 'link') : null);
+    const sel = (opts, val, fn, label) => h('select', { 'aria-label': label, onchange: (e) => fn(e.target.value) }, opts.map((o) => h('option', { value: o, selected: o === val }, o)));
+    const filters = h('div', { class: 'filters' },
+      sel(['All'].concat(cats), S.cat, (v) => { S.cat = v; S.limit = 40; render(); }, 'Category'),
+      cardKeys && cardKeys.length === 1 ? null : h('select', { 'aria-label': 'Card', onchange: (e) => { S.card = e.target.value; S.limit = 40; render(); } }, [h('option', { value: 'All' }, 'All cards')].concat(cardsIn.map((k) => h('option', { value: k, selected: S.card === k }, P.CARDS[k].name)))),
+      h('input', { type: 'search', placeholder: 'Search merchants', value: S.q, 'aria-label': 'Search', oninput: (e) => { S.q = e.target.value; S.limit = 40; clearTimeout(S._t); S._t = setTimeout(() => { render(); const i = document.querySelector('input[type=search]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } }));
+    const table = h('div', { class: 'tbl', role: 'table' }, f.slice(0, S.limit).map((r) => h('div', { class: 'tr', role: 'row' },
+      h('div', { class: 'td date' }, dfmt(r.date)),
+      h('div', { class: 'td what' }, h('div', { class: 'strong' }, r.merchant || r.desc), h('div', { class: 'sub' }, P.CARDS[r.cardKey].name + (r.type === 'installment' ? ' · installment' : ''))),
+      h('div', { class: 'td cat' }, h('select', { 'aria-label': 'Category for ' + r.merchant, onchange: (e) => { S.overrides[(r.merchant || '').toUpperCase()] = e.target.value; save('rules', { map: S.overrides }); render(); } }, A.CATEGORIES.map((c) => h('option', { value: c, selected: c === r.category }, c)))),
+      h('div', { class: 'td num' }, amt(r.dir === 'D' ? r.amount : -r.amount, ccy)))));
+    return h('div', { class: 'stack' },
+      card(chips, range, filters, h('div', { class: 'row between mt' }, h('div', null, h('div', { class: 'k' }, (hasRange ? (S.from ? dfmt(S.from, true) : 'Start') + ' to ' + (S.to ? dfmt(S.to, true) : 'today') : S.month ? mlabel(S.month) : 'All months') + (S.cat !== 'All' ? ' · ' + S.cat : '')), h('div', { class: 'big' }, amt(total, ccy))), h('div', { class: 'k' }, f.length + ' transactions'))),
+      hasRange && ct.length ? card(h('div', { class: 'k' }, 'Most spent on'), h('div', { class: 'big' }, ct[0].cat), h('div', { class: 'sub' }, money(ct[0].v, ccy) + ' of ' + money(total, ccy) + ' (' + Math.round((ct[0].v / Math.max(total, 1)) * 100) + '%)' + (top.length ? ' · biggest merchant ' + top[0].label + ', ' + money(top[0].v, ccy) : ''))) : null,
+      ct.length ? card(h('h2', null, 'By category'), hbars(ct.map((c) => ({ label: c.cat, v: c.v })), ccy, ct.reduce((a, c) => a + c.v, 0))) : null,
+      top.length ? card(h('h2', null, 'Top merchants'), hbars(top, ccy, 0)) : null,
+      card(h('h2', null, 'Transactions'), f.length ? table : h('p', { class: 'sub' }, 'Nothing matches these filters.'),
+        f.length > S.limit ? btn('Show more', () => { S.limit += 60; render(); }, 'link') : null,
+        h('div', { class: 'note' }, 'Changing a category applies to every transaction from that merchant and is remembered.')));
+  }
+  function vSpending(D) { if (!S.statements.length) return emptyState(); S._ccy = 'AED'; return spendingView(D, 'AED', null); }
+
+  function vPlans(D) {
+    if (!D.plans.length) return card(h('h2', null, 'No installment plans found'), h('p', { class: 'sub' }, 'Plans appear once a statement with an EMI or EPP line is uploaded.'));
+    const remaining = r2(D.plans.reduce((a, p) => a + p.paymentsLeft, 0));
+    const top = card(h('div', { class: 'grid3' }, stat('Each month', amt(D.commitment, 'AED'), 'EMIs plus the DIB EMI fee'), stat('Still to pay', amt(remaining, 'AED'), 'sum of the payments left'), stat('Last payment', mlabel(D.plans.map((p) => p.endMonth).sort().pop()))));
+    const list = D.plans.map((p) => card(
+      h('div', { class: 'row between' }, h('div', { class: 'li-main' }, cardDot(p.cardKey), h('div', null, h('h3', null, p.card + ' · ' + p.label), h('div', { class: 'sub' }, p.original ? 'Original ' + money(p.original, p.ccy) : ''))), h('div', { class: 'strong' }, 'Payment ' + p.k + ' of ' + p.n)),
+      h('div', { class: 'meter' }, h('span', { style: 'width:' + Math.round((p.k / p.n) * 100) + '%' })),
+      h('div', { class: 'grid3' }, stat('Monthly', amt(p.emi + p.fee, p.ccy), p.fee ? 'includes ' + money(p.fee, p.ccy) + ' fee' : null), stat('Payments left', p.left + ' × ' + money(p.emi, p.ccy), 'ends ' + mlabel(p.endMonth)), stat('Principal left', amt(p.remaining, p.ccy), p.cardKey === 'dib' ? 'worked out from your limit' : null))));
+    return h('div', { class: 'stack' }, top, h('div', { class: 'grid2' }, list));
+  }
+
+  function vCards(D) {
+    if (!S.statements.length) return emptyState();
+    const keys = Array.from(new Set(S.statements.map((s) => s.cardKey)));
+    const blocks = keys.map((k) => {
+      const sts = S.statements.filter((s) => s.cardKey === k).sort((a, b) => (a.period.to < b.period.to ? 1 : -1));
+      return card(h('div', { class: 'li-main' }, cardDot(k), h('h3', null, P.CARDS[k].name), h('span', { class: 'sub' }, P.CARDS[k].ccy)),
+        sts.map((s) => h('details', { class: 'stm' }, h('summary', null, h('span', null, (s.period.from ? dfmt(s.period.from) + ' – ' : 'to ') + dfmt(s.period.to, true)), h('span', { class: 'pill ' + (s.ok ? 'good' : 'bad') }, s.ok ? '✓ Reconciled' : '! Check')),
+          h('div', { class: 'checks' }, s.checks.map((c) => h('div', { class: 'ck ' + (c.ok ? 'ok' : 'no') }, h('span', null, (c.ok ? '✓ ' : '✗ ') + c.name), h('span', { class: 'sub' }, c.expected + ' vs ' + c.got))), h('div', { class: 'sub' }, s.txns.length + ' rows read'),
+            btn('Remove this statement', () => { S.statements = S.statements.filter((x) => x.id !== s.id); remove('st_' + s.id); render(); }, 'link danger')))));
+    });
+    let bank = null;
+    if (D.bank) {
+      const b = D.bank, rows = b.txns.slice().reverse(), inn = r2(b.txns.filter((t) => t.dir === 'C').reduce((a, t) => a + t.amount, 0)), out = r2(b.txns.filter((t) => t.dir === 'D').reduce((a, t) => a + t.amount, 0));
+      const linked = new Set(D.links.map((l) => l.bankId));
+      bank = card(h('div', { class: 'li-main' }, cardDot('enbd_account'), h('h3', null, 'ENBD account cash flow'), h('span', { class: 'sub' }, dfmt(b.period.from) + ' – ' + dfmt(b.period.to, true))),
+        h('div', { class: 'grid3' }, stat('Money in', amt(inn, 'AED')), stat('Money out', amt(out, 'AED')), stat('Closing balance', amt(b.summary.closing, 'AED'))),
+        h('div', { class: 'tbl' }, rows.map((t) => {
+          const note = t.type === 'card_payment' ? 'Card payment' + (linked.has(t.id) ? ' \u00B7 matched to a card statement' : '') : (t.type === 'transfer' && linked.has(t.id) ? 'Matched to a card payment' : t.type);
+          return h('div', { class: 'tr' },
+            h('div', { class: 'td date' }, dfmt(t.date)),
+            h('div', { class: 'td what' }, h('div', { class: 'strong' }, t.desc), h('div', { class: 'sub' }, note)),
+            h('div', { class: 'td num' }, amt(t.dir === 'D' ? -t.amount : t.amount, 'AED', t.dir === 'C' ? 'plus' : '')));
+        })));
+    }
+    return h('div', { class: 'stack' }, bank, h('div', { class: 'grid2' }, blocks));
+  }
+
+  function vSBI(D) {
+    const sbi = D.latest.sbi;
+    if (!sbi) return card(h('h2', null, 'SBI card'), h('p', { class: 'sub' }, 'Upload an SBI statement to see it here. It is tracked in rupees, separately from your AED cards.'));
+    const d = D.dues.find((x) => x.cardKey === 'sbi');
+    const rate = parseFloat(S.settings.inrRate);
+    const spendRows = filterRows(D, 'INR', ['sbi']);
+    const tot = r2(spendRows.reduce((a, r) => a + (r.dir === 'D' ? r.amount : -r.amount), 0));
+    const rewards = D.rows.filter((r) => r.cardKey === 'sbi' && r.type === 'cashback').reduce((a, r) => a + r.amount, 0);
+    const top = card(h('div', { class: 'row between' }, h('div', { class: 'li-main' }, cardDot('sbi'), h('div', null, h('h3', null, 'SBI card'), h('div', { class: 'sub' }, 'Rupees. Paid from India, so it never shows on your ENBD account.'))), pill(d.status)),
+      h('div', { class: 'grid3' }, stat('Total due', amt(d.totalDue, 'INR'), 'due ' + dfmt(d.due, true)), stat('Minimum', amt(d.minDue, 'INR')), stat('Limit used', Math.round(d.utilization * 100) + '%', money(sbi.summary.limit - sbi.summary.available, 'INR') + ' of ' + money(sbi.summary.limit, 'INR'))),
+      h('div', { class: 'meter' }, h('span', { style: 'width:' + Math.round(d.utilization * 100) + '%' })),
+      h('div', { class: 'row' }, h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!S.manualPaid[d.stmtId], onchange: (e) => { S.manualPaid[d.stmtId] = e.target.checked; save('paid', { map: S.manualPaid }); render(); } }), 'I paid this statement')),
+      h('div', { class: 'row fx' }, h('label', null, 'AED per ₹1 ', h('input', { type: 'number', step: '0.0001', min: '0', placeholder: 'e.g. 0.0425', value: S.settings.inrRate || '', onchange: (e) => { S.settings.inrRate = e.target.value; save('settings', S.settings); render(); } })), rate > 0 ? h('div', { class: 'sub' }, 'Spend in this view is about ', amt(tot * rate, 'AED'), ' and the total due about ', amt(d.totalDue * rate, 'AED'), ' at your rate. Rates are typed in; the page cannot look them up.') : h('div', { class: 'sub' }, 'Optional. Enter a rate to see AED equivalents.')),
+      rewards > 0 ? h('div', { class: 'sub' }, 'Fuel surcharge waivers this statement: ', amt(rewards, 'INR')) : null);
+    return h('div', { class: 'stack' }, top, spendingView(D, 'INR', ['sbi']));
+  }
+
+  function vUpload() {
+    const p = S.profile || {};
+    const dz = h('label', { class: 'drop', id: 'drop' }, h('input', { type: 'file', accept: 'application/pdf,.pdf', multiple: true, onchange: (e) => { handleFiles(e.target.files); e.target.value = ''; } }),
+      h('strong', null, 'Drop statement PDFs here'), h('span', { class: 'sub' }, 'or choose files. Several at once is fine.'));
+    ['dragover', 'dragenter'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('over'); }));
+    ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('over'); if (ev === 'drop' && e.dataTransfer) handleFiles(e.dataTransfer.files); }));
+    const results = S.uploads.map((u) => {
+      const st = u.stmt;
+      const pw = u.needPw ? h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); const v = e.target.elements.pw.value; if (v) processFile(null, u.buf, v, u); } }, h('input', { name: 'pw', type: 'password', placeholder: 'Password', autocomplete: 'off' }), h('button', { class: 'btn primary', type: 'submit' }, 'Unlock')) : null;
+      return card(h('div', { class: 'row between' }, h('div', null, h('div', { class: 'strong' }, u.name), st ? h('div', { class: 'sub' }, st.cardName + ' · ' + (st.period.from ? dfmt(st.period.from) + ' – ' : '') + dfmt(st.period.to, true) + ' · ' + st.txns.length + ' rows') : h('div', { class: 'sub' }, u.state === 'work' ? 'Unlocking and reading' : u.msg)),
+        h('span', { class: 'pill ' + (u.state === 'ok' ? 'good' : u.state === 'warn' ? 'warn' : u.state === 'error' ? 'bad' : 'mute') }, u.state === 'ok' ? '✓ Reconciled' : u.state === 'warn' ? '! Needs review' : u.state === 'error' ? '! Not read' : '…')),
+        st && !st.ok ? h('div', { class: 'checks' }, st.checks.filter((c) => !c.ok).map((c) => h('div', { class: 'ck no' }, '✗ ' + c.name + ': statement says ' + c.expected + ', rows add to ' + c.got))) : null, pw);
+    });
+    const field = (label, name, ph, val, hint) => h('label', { class: 'fld' }, h('span', null, label), h('input', { name, placeholder: ph, value: val || '', autocomplete: 'off' }), hint ? h('span', { class: 'sub' }, hint) : null);
+    const form = h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); const f = e.target.elements; saveProfile({ first: f.first.value.trim(), dob: f.dob.value.trim(), mobile: f.mobile.value.trim(), sbi: f.sbi.value.trim() }).then(() => render()); render(); } },
+      h('div', { class: 'grid2' }, field('First name', 'first', 'As on your cards', p.first, 'First 4 letters are used'), field('Date of birth', 'dob', 'DD-MM-YYYY', p.dob), field('Mobile, last 4 digits', 'mobile', '0000', p.mobile, 'For DIB'), field('SBI card, last 4 digits', 'sbi', '0000', p.sbi, 'For SBI. Add more separated by commas')),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, S.profile ? 'Update details' : 'Save details'), candidates(S.profile).length ? h('span', { class: 'sub' }, candidates(S.profile).length + ' password rules ready') : null),
+      h('div', { class: 'note' }, 'These build each bank’s statement password so you never type it. They are saved on this device only. PDFs are read in this app and never sent anywhere.'));
+    return h('div', { class: 'stack' }, card(dz), results, securityCard(), card(h('h2', null, 'Statement passwords'), !S.profile ? h('p', { class: 'lead' }, 'Add these once so locked statements open on their own.') : null, form));
+  }
+
+  /* ---------- access: Google sign-in, PIN, Gmail ---------- */
+  const Auth = window.PwaAuth, Gm = window.PwaGmail, enc = new TextEncoder();
+  async function hashPin(pin, salt) {
+    const k = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveBits']);
+    return Array.from(new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new Uint8Array(salt), iterations: 150000, hash: 'SHA-256' }, k, 256))).join(',');
+  }
+  async function setPin(pin) {
+    const salt = Array.from(crypto.getRandomValues(new Uint8Array(16)));
+    S.pin = { salt, hash: await hashPin(pin, salt), fails: 0, until: 0 };
+    await save('pin', S.pin);
+  }
+  async function checkPin(pin) {
+    const p = S.pin;
+    if (Date.now() < p.until) return 'wait';
+    if ((await hashPin(pin, p.salt)) === p.hash) { p.fails = 0; await save('pin', p); return 'ok'; }
+    p.fails++; if (p.fails % 5 === 0) p.until = Date.now() + 60000;
+    await save('pin', p); return 'no';
+  }
+  async function signIn() {
+    S.gate = 'Opening Google'; render();
+    try {
+      await Auth.signIn();
+      S.session = { email: Auth.email, at: Date.now() }; await save('session', S.session);
+      S.gate = ''; S.locked = false; render(); afterUnlock();
+    } catch (e) { S.gate = e.message || 'Sign-in failed.'; render(); }
+  }
+  function signOut() {
+    Auth.forget(); S.session = null; S.pin = null; S.locked = false; S.sync = null; S.gate = '';
+    remove('session'); remove('pin'); render();
+  }
+  async function resetPinViaGoogle() {
+    try { await Auth.signIn(); S.pin = null; await remove('pin'); S.locked = false; S.gate = ''; render(); afterUnlock(); }
+    catch (e) { S.gate = e.message || 'Sign-in failed.'; render(); }
+  }
+  function addStatement(st) {
+    const i = S.statements.findIndex((x) => x.id === st.id);
+    if (i >= 0) S.statements[i] = st; else S.statements.push(st);
+    return save('st_' + st.id, st);
+  }
+  function afterUnlock() {
+    const last = S.settings.lastSync || 0;
+    if (Auth.configured() && Date.now() - last > 20 * 3600 * 1000) syncGmail(true);
+  }
+  async function syncGmail(auto) {
+    if (S.sync && S.sync.state === 'work') return;
+    S.sync = { state: 'work', msg: 'Connecting to Gmail' }; render();
+    const c = { added: 0, locked: 0, skipped: 0 };
+    try {
+      const tok = await (auto ? Auth.silent() : Auth.token());
+      S.sync.msg = 'Looking for statements'; render();
+      const last = S.settings.lastSync, days = last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
+      await Gm.fetchPdfs(tok, { days, seen: S.seen, onFile: async (f) => {
+        S.sync.msg = 'Reading ' + f.name; render();
+        try { const st = P.parseStatement(await openPdf(f.buf)); await addStatement(st); S.seen[f.key] = 1; c.added++; }
+        catch (e) {
+          if (e && e.name === 'PasswordException') { c.locked++; S.uploads.unshift({ name: f.name, state: 'error', needPw: true, buf: f.buf, msg: 'The saved password rules did not open this file. Enter its password below.' }); }
+          else { S.seen[f.key] = 1; c.skipped++; }
+        }
+      } });
+      S.settings.lastSync = Date.now();
+      await save('settings', S.settings); await save('seen', { map: S.seen });
+      S.sync = { state: 'done', c };
+    } catch (e) { S.sync = auto ? null : { state: 'error', msg: e.message || 'Could not fetch from Gmail.' }; }
+    render();
+  }
+  function gateView() {
+    const ok = Auth.configured();
+    return h('div', { class: 'gate' }, h('div', { class: 'card gatec' },
+      h('div', { class: 'brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('span', null, 'Statements')),
+      h('h1', null, 'Sign in'),
+      h('p', { class: 'sub' }, ok ? 'Private to one Google account.' : 'Add your Google client ID to config.js, then reload.'),
+      S.gate ? h('div', { class: 'banner', role: 'alert' }, S.gate) : null,
+      h('button', { class: 'btn primary', type: 'button', disabled: ok ? null : 'disabled', onclick: signIn }, 'Sign in with Google')));
+  }
+  function pinView() {
+    let t = null;
+    const mark = h('div', { class: 'brand', 'aria-label': 'Statements' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('span', null, 'Statements'));
+    const start = () => { t = setTimeout(resetPinViaGoogle, 2500); }, stop = () => { clearTimeout(t); };
+    ['pointerdown'].forEach((ev) => mark.addEventListener(ev, start)); ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => mark.addEventListener(ev, stop));
+    const wait = Date.now() < S.pin.until;
+    const form = h('form', { class: 'stack tight', onsubmit: async (e) => {
+      e.preventDefault(); const v = e.target.elements.pin.value;
+      const r = await checkPin(v);
+      if (r === 'ok') { S.locked = false; S.gate = ''; render(); afterUnlock(); }
+      else { S.gate = r === 'wait' ? 'Too many tries. Wait a minute.' : 'Wrong PIN.'; render(); }
+    } },
+      h('input', { class: 'pinin', name: 'pin', type: 'password', inputmode: 'numeric', autocomplete: 'off', 'aria-label': 'PIN', maxlength: '6' }),
+      h('button', { class: 'btn primary', type: 'submit' }, 'Unlock'));
+    const view = h('div', { class: 'gate' }, h('div', { class: 'card gatec' }, mark, h('h1', null, 'Enter PIN'), S.gate ? h('div', { class: 'banner', role: 'alert' }, S.gate) : null, form));
+    setTimeout(() => { const i = document.querySelector('input[name=pin]'); if (i && !wait) i.focus(); }, 0);
+    return view;
+  }
+  function syncCard() {
+    const y = S.sync; if (!y) return null;
+    if (y.state === 'work') return h('div', { class: 'banner info', role: 'status' }, y.msg + '…');
+    if (y.state === 'error') return h('div', { class: 'banner', role: 'alert' }, y.msg);
+    const c = y.c, bits = [];
+    bits.push(c.added ? 'Added ' + c.added + ' statement' + (c.added > 1 ? 's' : '') : 'No new statements');
+    if (c.locked) bits.push(c.locked + ' need a password (see Upload)');
+    if (c.skipped) bits.push(c.skipped + ' other PDF' + (c.skipped > 1 ? 's' : '') + ' skipped');
+    return h('div', { class: 'banner info', role: 'status' }, bits.join(' · '));
+  }
+  function securityCard() {
+    const form = h('form', { class: 'row', onsubmit: async (e) => { e.preventDefault(); const v = e.target.elements.pin.value; if (/^\d{4,6}$/.test(v)) { await setPin(v); e.target.reset(); render(); } } },
+      h('input', { name: 'pin', type: 'password', inputmode: 'numeric', placeholder: '4 to 6 digits', autocomplete: 'off', maxlength: '6', 'aria-label': 'New PIN' }),
+      h('button', { class: 'btn', type: 'submit' }, S.pin ? 'Change PIN' : 'Set PIN'),
+      S.pin ? btn('Remove PIN', () => { S.pin = null; remove('pin'); render(); }, 'link danger') : null);
+    return card(h('h2', null, 'Access'),
+      h('p', { class: 'sub' }, 'Signed in as ' + (S.session ? S.session.email : '')),
+      S.sync && S.sync.state === 'done' || S.settings.lastSync ? h('p', { class: 'sub' }, 'Last fetched from Gmail: ' + new Date(S.settings.lastSync || Date.now()).toLocaleString()) : null,
+      form,
+      h('div', null, btn('Sign out', signOut, 'link danger')));
+  }
+
+  /* ---------- shell ---------- */
+  const TABS = [['overview', 'Overview'], ['dues', 'Dues'], ['spending', 'Spending'], ['plans', 'Installments'], ['cards', 'Cards'], ['sbi', 'SBI (INR)'], ['upload', 'Upload']];
+  function render() {
+    const root = document.getElementById('app');
+    const keepScroll = window.scrollY;
+    if (!S.loaded) { root.replaceChildren(h('div', { class: 'wrap' }, h('p', { class: 'sub pad' }, 'Loading your statements'))); return; }
+    if (!S.session) { root.replaceChildren(gateView()); return; }
+    if (S.locked) { root.replaceChildren(pinView()); return; }
+    const D = A.build(S.statements, { today: todayIso(), overrides: S.overrides, manualPaid: S.manualPaid });
+    S._D = D;
+    document.body.classList.toggle('hide', S.hide);
+    const views = { overview: vOverview, dues: vDues, spending: vSpending, plans: vPlans, cards: vCards, sbi: vSBI, upload: vUpload };
+    const head = h('header', { class: 'top' }, h('div', { class: 'wrap row between' }, h('div', { class: 'brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('span', null, 'Statements')),
+      h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(S.hide), onclick: () => { S.hide = !S.hide; try { localStorage.setItem('hide', S.hide ? '1' : '0'); } catch (e) { /* ignore */ } render(); } }, S.hide ? 'Show amounts' : 'Hide amounts'), btn(S.sync && S.sync.state === 'work' ? 'Fetching…' : 'Fetch from Gmail', () => syncGmail(false), 'primary'))),
+      h('nav', { class: 'wrap tabs', role: 'tablist' }, TABS.map((t) => h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), role: 'tab', 'aria-selected': String(S.tab === t[0]), onclick: () => { S.tab = t[0]; S.month = null; S.cat = 'All'; S.card = 'All'; S.q = ''; S.limit = 40; render(); window.scrollTo(0, 0); } }, t[1]))));
+    const body = h('main', { class: 'wrap' }, S.storeNote ? h('div', { class: 'banner' }, S.storeNote) : null, syncCard(), views[S.tab](D));
+    root.replaceChildren(head, body, tip);
+    window.scrollTo(0, keepScroll);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    if (window.pdfjsLib) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
+    window.PwaAuth.preload();
+    render();
+    initStore();
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  });
+})();

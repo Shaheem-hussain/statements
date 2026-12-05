@@ -1,0 +1,341 @@
+/* Statement parsers: pdf.js text -> normalized statements. Works in Node and the browser. */
+(function (root) {
+  'use strict';
+  const MON = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
+  const pad = (n) => String(n).padStart(2, '0');
+  const iso = (y, m, d) => y + '-' + pad(m + 1) + '-' + pad(d);
+  const num = (s) => parseFloat(String(s).replace(/,/g, ''));
+  const r2 = (x) => Math.round(x * 100) / 100;
+  const yy = (y) => (y < 100 ? 2000 + y : y);
+  const dmy = (s) => { const [d, m, y] = s.split('/').map(Number); return iso(yy(y), m - 1, d); };
+  const dMonY = (d, mon, y) => iso(yy(+y), MON[mon.toUpperCase().slice(0, 3)], +d);
+  const AMT = '([\\d,]+\\.\\d{2})';
+
+  /* ---------- text extraction ---------- */
+  function groupLines(items, tol) {
+    tol = tol || 3;
+    const rows = [];
+    for (const it of items) {
+      if (!it.str || !it.str.trim()) continue;
+      const x = it.transform[4], y = it.transform[5];
+      let row = rows.find((r) => Math.abs(r.y - y) <= tol);
+      if (!row) { row = { y, cells: [] }; rows.push(row); }
+      row.cells.push({ x, w: it.width, s: it.str });
+    }
+    rows.sort((a, b) => b.y - a.y);
+    return rows.map((r) => {
+      r.cells.sort((a, b) => a.x - b.x);
+      let out = '', end = null;
+      for (const c of r.cells) {
+        if (end !== null && c.x - end > 1.5) out += ' ';
+        out += c.s; end = c.x + c.w;
+      }
+      return out.replace(/\s+/g, ' ').trim();
+    });
+  }
+  async function extractPages(pdfjs, data, password) {
+    const task = pdfjs.getDocument({ data, password, useSystemFonts: true, disableFontFace: true, isEvalSupported: false });
+    try {
+      const doc = await task.promise;
+      const pages = [];
+      for (let p = 1; p <= doc.numPages; p++) {
+        const tc = await (await doc.getPage(p)).getTextContent();
+        pages.push(groupLines(tc.items));
+      }
+      return pages;
+    } finally { try { await task.destroy(); } catch (e) {} }
+  }
+
+  /* ---------- helpers ---------- */
+  function nearestDate(day, mon, refIso) {
+    const ref = new Date(refIso + 'T00:00:00Z'), ry = ref.getUTCFullYear();
+    let best = null, bd = Infinity;
+    for (const y of [ry - 1, ry, ry + 1]) {
+      const d = new Date(Date.UTC(y, MON[mon], +day));
+      const diff = Math.abs(d - ref);
+      if (diff < bd) { bd = diff; best = d; }
+    }
+    return iso(best.getUTCFullYear(), best.getUTCMonth(), best.getUTCDate());
+  }
+  function chk(name, expected, got, tol) {
+    tol = tol === undefined ? 0.011 : tol;
+    return { name, expected: r2(expected), got: r2(got), ok: Math.abs(expected - got) <= tol };
+  }
+  const sum = (a) => r2(a.reduce((s, x) => s + x, 0));
+  function hash(str) { let h = 5381; for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+
+  const CITIES = ['ABU DHABI', 'DUBAI', 'SHARJAH', 'AJMAN', 'MUWAILEH', 'RAS AL KHAIMAH', 'FUJAIRAH', 'AL AIN', 'UMM AL QUWAIN', 'DUBAI SOUTH'];
+  function cleanMerchant(desc) {
+    let s = desc.replace(/\s+/g, ' ').trim().replace(/^M s /i, '').replace(/:AE$/, '');
+    s = s.replace(/ (ARE|IN)$/, '');
+    for (const c of CITIES.sort((a, b) => b.length - a.length)) {
+      if (s.endsWith(' ' + c)) { s = s.slice(0, -c.length - 1); break; }
+    }
+    return s.trim();
+  }
+
+  const CARDS = {
+    enbd_noon: { name: 'ENBD noon', ccy: 'AED', color: '#f5c518' },
+    enbd_lulu: { name: 'ENBD LuLu', ccy: 'AED', color: '#1a9e5c' },
+    ei: { name: 'Emirates Islamic', ccy: 'AED', color: '#8a2be2' },
+    dib: { name: 'DIB', ccy: 'AED', color: '#0b7a75' },
+    amex: { name: 'AMEX Gold', ccy: 'AED', color: '#b08d3c' },
+    sbi: { name: 'SBI', ccy: 'INR', color: '#1c6fd1' },
+    enbd_account: { name: 'ENBD Account', ccy: 'AED', color: '#e0301e' },
+  };
+
+  /* ---------- issuer detection ---------- */
+  function detect(txt) {
+    if (/American Express/i.test(txt)) return 'amex';
+    if (/SBI Card|GSTIN of SBI/i.test(txt)) return 'sbi';
+    if (/Dubai Islamic Bank/i.test(txt)) return 'dib';
+    if (/Statement of Card Account/i.test(txt) && /Emirates Islamic/i.test(txt)) return 'ei';
+    if (/Credit Card Statement/i.test(txt) && /noon One/i.test(txt)) return 'enbd_noon';
+    if (/Credit Card Statement/i.test(txt) && /LuLu/i.test(txt)) return 'enbd_lulu';
+    if (/BROUGHT FORWARD/i.test(txt) && /Statement of Account/i.test(txt)) return 'enbd_account';
+    return null;
+  }
+
+  /* ---------- ENBD credit cards (noon, LuLu) ---------- */
+  function parseEnbdCard(L, key) {
+    const txt = L.join('\n');
+    const last4 = txt.match(/(\d{4}) XXXX XXXX (\d{4})/)[2];
+    const per = txt.match(/(\d{2})-([A-Za-z]{3})-(\d{2}) to (\d{2})-([A-Za-z]{3})-(\d{2})/);
+    const from = dMonY(per[1], per[2], per[3]), to = dMonY(per[4], per[5], per[6]);
+    const hm = L.map((l) => l.match(new RegExp('^([\\d,]+(?:\\.\\d{2})?) ' + AMT + ' (\\d{2}/\\d{2}/\\d{4}) (\\d{2}/\\d{2}/\\d{4}) ' + AMT + '$'))).find(Boolean);
+    const sm = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '$'))).find(Boolean);
+    const summary = {
+      limit: num(hm[1]), available: num(hm[2]), stmtDate: dmy(hm[3]), dueDate: dmy(hm[4]), minDue: num(hm[5]),
+      prevDue: num(sm[1]), purchases: num(sm[2]), interest: num(sm[3]), payments: num(sm[4]), totalDue: num(sm[5]), balance: num(sm[6]),
+    };
+    const txns = [], plans = [];
+    for (let i = 0; i < L.length; i++) {
+      let m = L[i].match(new RegExp('^(\\d{2}/\\d{2}/\\d{4}) (\\d{2}/\\d{2}/\\d{4}) (.+?) ' + AMT + '(CR)?$'));
+      if (m) {
+        const desc = m[3], credit = !!m[5];
+        txns.push({
+          date: dmy(m[1]), postDate: dmy(m[2]), desc, amount: num(m[4]), dir: credit ? 'C' : 'D',
+          type: /PAYMENT RECEIVED/i.test(desc) ? 'payment' : /FEE|CHARGE|VAT|INTEREST/i.test(desc) ? 'fee' : 'purchase',
+        });
+        continue;
+      }
+      m = L[i].match(new RegExp('^(\\d{2}/\\d{2}/\\d{4}) INSTALLMENT PLAN EMI \\((\\d+)/(\\d+)\\) ' + AMT + '$'));
+      if (m) {
+        const nxt = L.slice(i + 1, i + 4).join(' ');
+        const orig = (nxt.match(/LOC-\S+ ([\d,.]+)/) || [])[1];
+        const rem = (nxt.match(/Remaining Principle Balance ([\d,]+\.\d{2})/) || [])[1];
+        const plan = { start: dmy(m[1]), k: +m[2], n: +m[3], emi: num(m[4]), original: orig ? num(orig) : null, remaining: rem ? num(rem) : null };
+        plans.push(plan);
+        txns.push({ date: to, postDate: to, desc: 'INSTALLMENT PLAN EMI (' + m[2] + '/' + m[3] + ')', amount: plan.emi, dir: 'D', type: 'installment', planStart: plan.start });
+      }
+    }
+    const debits = txns.filter((t) => t.dir === 'D'), credits = txns.filter((t) => t.dir === 'C');
+    const checks = [
+      chk('Debits match statement purchases', summary.purchases, sum(debits.map((t) => t.amount))),
+      chk('Credits match statement payments', summary.payments, sum(credits.map((t) => t.amount))),
+      chk('Available = limit - balance', summary.limit - summary.balance, summary.available),
+    ];
+    return { cardKey: key, last4, refs: [last4], period: { from, to }, summary, txns, plans, checks };
+  }
+
+  /* ---------- Emirates Islamic ---------- */
+  function parseEI(L) {
+    const txt = L.join('\n');
+    const acct = txt.match(/Card Account Number\.?: (\d{4}) XXXX XXXX (\d{4})/);
+    const prim = txt.match(/PRIMARY CARD NO:\d{4}X+(\d{4})/);
+    const f = txt.match(/From: (\d{1,2})(?:st|nd|rd|th) ([A-Za-z]{3}) (\d{4})/), t = txt.match(/To: (\d{1,2})(?:st|nd|rd|th) ([A-Za-z]{3}) (\d{4})/);
+    const from = dMonY(f[1], f[2], f[3]), to = dMonY(t[1], t[2], t[3]);
+    const hm = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' (\\d{2}/\\d{2}/\\d{2}) ' + AMT + ' ' + AMT + ' ' + AMT + '$'))).find(Boolean);
+    const open = txt.match(new RegExp('OPENING BALANCE ' + AMT));
+    const summary = { limit: num(hm[1]), available: num(hm[2]), minDue: num(hm[3]), dueDate: dmy(hm[4]), totalDue: num(hm[5]), otherCharges: num(hm[6]), balance: num(hm[7]), opening: open ? num(open[1]) : 0, stmtDate: to };
+    const txns = [];
+    for (const l of L) {
+      const m = l.match(new RegExp('^(\\d{2}) ([A-Z]{3}) (\\d{2}) ([A-Z]{3}) (.+?) ' + AMT + '(CR)?$'));
+      if (!m || !(m[2] in MON) || !(m[4] in MON)) continue;
+      const desc = m[5];
+      txns.push({
+        postDate: nearestDate(m[1], m[2], to), date: nearestDate(m[3], m[4], to), desc, amount: num(m[6]), dir: m[7] ? 'C' : 'D',
+        type: /PAYMENT RECEIVED/i.test(desc) ? 'payment' : /FEE|CHARGE|VAT|PROFIT/i.test(desc) ? 'fee' : 'purchase',
+      });
+    }
+    const deb = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), cre = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));
+    const checks = [chk('Opening - credits + debits + charges = balance', summary.balance, summary.opening - cre + deb + summary.otherCharges)];
+    return { cardKey: 'ei', last4: acct[2], refs: [acct[2], prim ? prim[1] : null].filter(Boolean), period: { from, to }, summary, txns, plans: [], checks };
+  }
+
+  /* ---------- DIB ---------- */
+  function parseDIB(L) {
+    const txt = L.join('\n');
+    const last4 = txt.match(/\d{6}X{6}(\d{4})/)[1];
+    const h1 = L.map((l) => l.match(new RegExp('^(\\d{2}/\\d{2}/\\d{4}) ' + AMT + ' ' + AMT + ' ' + AMT + ' (\\d{2}/\\d{2}/\\d{4}) ' + AMT + '$'))).find(Boolean);
+    const h2 = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '$'))).find(Boolean);
+    const summary = {
+      stmtDate: dmy(h1[1]), limit: num(h1[2]), totalDue: num(h1[3]), minDue: num(h1[4]), dueDate: dmy(h1[5]), overdue: num(h1[6]),
+      prevBalance: num(h2[1]), usage: num(h2[2]), payments: num(h2[3]), available: num(h2[4]), availableCash: num(h2[5]),
+    };
+    summary.balance = summary.totalDue;
+    const txns = [], plans = [];
+    const rowRe = new RegExp('^(\\d{2}/\\d{2}/\\d{4}) (\\d{2}/\\d{2}/\\d{4}) (\\d+) (.*?)\\s?' + AMT + '(?: (CR))?$');
+    for (let i = 0; i < L.length; i++) {
+      const m = L[i].match(rowRe);
+      if (!m) continue;
+      let desc = m[4].trim();
+      if (!desc) { // EPP rows wrap: description sits on the lines around the numbers
+        desc = (L[i - 1] || '') + ' ' + (L[i + 1] && !rowRe.test(L[i + 1]) ? L[i + 1] : '');
+      }
+      desc = desc.replace(/\s+/g, ' ').trim();
+      const credit = !!m[6];
+      let type = 'purchase';
+      if (/PAYMENT RECEIVED/i.test(desc)) type = 'payment';
+      else if (/Salam Delivery/i.test(desc) || /Discretionary Reward/i.test(desc)) type = 'salam';
+      else if (/EPP Installment/i.test(desc)) type = 'installment';
+      else if (/Rev of Rew|FEE|CHARGE/i.test(desc)) type = 'fee';
+      const t = { postDate: dmy(m[1]), date: dmy(m[2]), ref: m[3], desc, amount: num(m[5]), dir: credit ? 'C' : 'D', type };
+      txns.push(t);
+      const ep = desc.match(/EPP Installment \((\d+)\/(\d+)\) for transaction of ([\d,.]+)/);
+      if (ep) plans.push({ k: +ep[1], n: +ep[2], emi: t.amount, original: num(ep[3]), remaining: null, label: 'EPP ' + (desc.match(/reference no\. (\d+)/) || [])[1] });
+    }
+    const debits = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), credits = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));
+    for (const p of plans) p.remaining = r2(summary.limit - summary.available - summary.totalDue); // derived from the available limit
+    const checks = [
+      chk('Previous + debits - credits = total due', summary.totalDue, summary.prevBalance + debits - credits),
+      chk('Payments match statement', summary.payments, sum(txns.filter((t) => t.type === 'payment').map((t) => t.amount))),
+    ];
+    return { cardKey: 'dib', last4, refs: [last4], period: { from: null, to: summary.stmtDate }, summary, txns, plans, checks };
+  }
+
+  /* ---------- AMEX ---------- */
+  function parseAmex(L) {
+    const txt = L.join('\n');
+    const last4 = txt.match(/\d{4}-X+-X(\d{4})/)[1];
+    const per = txt.match(/(\d{2}\/\d{2}\/\d{2}) to (\d{2}\/\d{2}\/\d{2})/);
+    const bal = L.find((l) => /^Previous Balance New Credits New Debits New Balance/.test(l) === false && /^\(AED\) [\d,]+\.\d{2} \(AED\) [\d,]+\.\d{2} \(AED\) [\d,]+\.\d{2} \(AED\) [\d,]+\.\d{2}$/.test(l));
+    const b = bal.match(/\(AED\) ([\d,]+\.\d{2}) \(AED\) ([\d,]+\.\d{2}) \(AED\) ([\d,]+\.\d{2}) \(AED\) ([\d,]+\.\d{2})/);
+    const lim = L.map((l) => l.match(/^\(AED\) ([\d,]+\.\d{2}) \(AED\) ([\d,]+\.\d{2}) (\d{2}\/\d{2}\/\d{2})$/)).find(Boolean);
+    const stmt = txt.match(/Statement Date[\s\S]*?(\d{2}\/\d{2}\/\d{2}) \d{2}\/\d{2}\/\d{2} to/);
+    const summary = { prevBalance: num(b[1]), credits: num(b[2]), debits: num(b[3]), balance: num(b[4]), totalDue: num(b[4]), limit: num(lim[1]), minDue: num(lim[2]), dueDate: dmy(lim[3]), stmtDate: stmt ? dmy(stmt[1]) : dmy(per[2]) };
+    summary.available = r2(summary.limit - summary.balance);
+    const txns = [], warnings = [];
+    const re = new RegExp('^(\\d{2})-([A-Za-z]{3})-(\\d{4}) (\\d{2})-([A-Za-z]{3})-(\\d{4}) (.+?) ' + AMT + '( CR)?$');
+    for (let i = 0; i < L.length; i++) {
+      const m = L[i].match(re);
+      if (!m) continue;
+      let desc = m[7];
+      const fx = desc.match(/^(.*?) ([\d,]+\.\d{2}) ([A-Z]{3})$/);
+      const t = { date: dMonY(m[1], m[2], m[3]), postDate: dMonY(m[4], m[5], m[6]), desc, amount: num(m[8]), dir: m[9] ? 'C' : 'D', type: /PAYMENT RECEIVED/i.test(desc) ? 'payment' : /FEE|CHARGE|INTEREST/i.test(desc) ? 'fee' : 'purchase' };
+      if (fx) { t.desc = fx[1]; t.fx = { amount: num(fx[2]), ccy: fx[3] }; }
+      if (/^\d{10,}$/.test(L[i + 1] || '')) t.ref = L[i + 1];
+      txns.push(t);
+    }
+    const checks = [
+      chk('Previous - credits + debits = new balance', summary.balance, summary.prevBalance - sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount)) + sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount))),
+      chk('Credits match statement', summary.credits, sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount))),
+      chk('Debits match statement', summary.debits, sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount))),
+    ];
+    return { cardKey: 'amex', last4, refs: [last4], period: { from: dmy(per[1]), to: dmy(per[2]) }, summary, txns, plans: [], checks, warnings };
+  }
+
+  /* ---------- SBI (INR) ---------- */
+  function parseSBI(L) {
+    const txt = L.join('\n');
+    const last = (txt.match(/XXXX XXXX XXXX XX(\d{2})/) || [])[1] || '';
+    const per = txt.match(/Statement Period: (\d{2}) ([A-Za-z]{3}) (\d{2}) to (\d{2}) ([A-Za-z]{3}) (\d{2})/);
+    const from = dMonY(per[1], per[2], per[3]), to = dMonY(per[4], per[5], per[6]);
+    const ti = L.findIndex((l) => /Total Amount Due/.test(l));
+    const totalDue = num(L.slice(ti, ti + 4).find((l) => /^[\d,]+\.\d{2}$/.test(l)));
+    const minDue = num((txt.match(/CKYC No\. : \d+ ([\d,]+\.\d{2})/) || [])[1]);
+    const lim = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' (\\d{2} [A-Za-z]{3} \\d{4})$'))).filter(Boolean);
+    const dm = (s) => { const p = s.split(' '); return dMonY(p[0], p[1], p[2]); };
+    const am = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '$'))).find(Boolean);
+    const summary = {
+      limit: num(lim[0][1]), cashLimit: num(lim[0][2]), stmtDate: dm(lim[0][3]), available: num(lim[1][1]), dueDate: dm(lim[1][3]),
+      totalDue, minDue, prevBalance: num(am[1]), credits: num(am[2]), purchases: num(am[3]), fees: num(am[4]), balance: num(am[5]),
+    };
+    const txns = [];
+    const re = new RegExp('^(\\d{2}) ([A-Za-z]{3}) (\\d{2}) (.+?) ' + AMT + ' ([DC])$');
+    for (const l of L) {
+      const m = l.match(re);
+      if (!m || !(m[2].toUpperCase() in MON)) continue;
+      const desc = m[4];
+      txns.push({
+        date: dMonY(m[1], m[2], m[3]), postDate: dMonY(m[1], m[2], m[3]), desc, amount: num(m[5]), dir: m[6],
+        type: /PAYMENT RECEIVED/i.test(desc) ? 'payment' : /FUEL SURCHARGE WAIVER|CASHBACK/i.test(desc) ? 'cashback' : /FEE|CHARGE|GST|INTEREST/i.test(desc) ? 'fee' : 'purchase',
+      });
+    }
+    const D = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), C = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));
+    const checks = [
+      chk('Debits match statement', summary.purchases, D),
+      chk('Credits match statement', summary.credits, C),
+      chk('Previous - credits + debits = outstanding (SBI rounds)', summary.balance, summary.prevBalance - summary.credits + summary.purchases + summary.fees, 1.0),
+    ];
+    return { cardKey: 'sbi', last4: last, refs: [last], period: { from, to }, summary, txns, plans: [], checks };
+  }
+
+  /* ---------- ENBD current account ---------- */
+  const NOISE = /^(Date Details|Page \d|MR\.\.|Brought Forward|Confirmation of|is received by|Statement Date|Statement of Account|POST BOX|UNITED ARAB|[؀-ۿ])/i;
+  function parseBank(L) {
+    const txt = L.join('\n');
+    const iban = (txt.match(/AE\d{2} (?:\d{4} ){4}\d{3}/) || [''])[0];
+    const per = txt.match(/(\d{2}\/\d{2}\/\d{4}) - (\d{2}\/\d{2}\/\d{4})/);
+    const bf = L.map((l) => l.match(new RegExp('^(\\d{2})([A-Z]{3})(\\d{2}) BROUGHT FORWARD ' + AMT + '(Cr|Dr)$'))).find(Boolean);
+    const signed = (a, s) => (s === 'Dr' ? -num(a) : num(a));
+    let prev = signed(bf[4], bf[5]);
+    const opening = prev;
+    const recRe = new RegExp('^(\\d{2})([A-Z]{3})(\\d{2}) (.+?) ' + AMT + ' ' + AMT + '(Cr|Dr)$');
+    const recs = [];
+    for (const l of L) {
+      const m = l.match(recRe);
+      if (m && m[2] in MON) recs.push({ m, detail: [] });
+      else if (recs.length && !NOISE.test(l) && !/BROUGHT FORWARD/.test(l) && !/^\d{2}[A-Z]{3}\d{2} /.test(l)) recs[recs.length - 1].detail.push(l);
+    }
+    const txns = [], rowChecks = [];
+    for (const r of recs) {
+      const m = r.m, amount = num(m[5]), bal = signed(m[6], m[7]);
+      const dir = bal - prev < 0 ? 'D' : 'C';
+      rowChecks.push(Math.abs(Math.abs(bal - prev) - amount) <= 0.011);
+      prev = bal;
+      const kind = m[4], d = r.detail.join(' | ');
+      const date = iso(2000 + +m[3], MON[m[2]], +m[1]);
+      let type = 'other', desc = kind, target = null;
+      if (/CREDIT CARD PAYMENT/.test(kind)) { type = 'card_payment'; const c = d.match(/CC NO\.-\d{4}-\dX+-X+-(\d{4})/) || d.match(/(\d{4})\s*$/); target = c ? c[1] : null; desc = 'Card payment ' + (target || ''); }
+      else if (/POS-PURCHASE/.test(kind)) { type = 'purchase'; const mm = r.detail.find((x, i) => /^CARD NO/.test(r.detail[i - 1] || '')); desc = mm ? mm.replace(/:AE$/, '') : kind; }
+      else if (/SALARY/.test(kind)) { type = 'income'; desc = 'Salary'; }
+      else if (/TELEGRAPHIC/.test(kind)) { type = 'transfer'; desc = 'Telegraphic transfer'; }
+      else if (/BANKNET/.test(kind)) { type = 'transfer'; const note = r.detail.find((x) => /^ADVANCE|NOTE|FOR /i.test(x)); desc = 'Mobile transfer' + (note ? ' - ' + note : ''); }
+      else if (/CHEQUE BOOK|VALUE ADDED TAX|CHARGE/.test(kind)) { type = 'fee'; desc = kind.replace(/ FOR$/, ''); }
+      txns.push({ date, postDate: date, desc, amount, dir, type, balance: bal, target, raw: kind });
+    }
+    const closing = prev;
+    const D = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), C = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));
+    const checks = [
+      chk('Opening + credits - debits = closing balance', closing, opening + C - D),
+      { name: 'Every row matches its running-balance change', expected: rowChecks.length, got: rowChecks.filter(Boolean).length, ok: rowChecks.every(Boolean) },
+    ];
+    const summary = { opening, closing, balance: closing, available: closing, stmtDate: per ? dmy(per[2]) : null };
+    return { cardKey: 'enbd_account', last4: iban.slice(-3), refs: [], iban, period: { from: per ? dmy(per[1]) : null, to: per ? dmy(per[2]) : null }, summary, txns, plans: [], checks };
+  }
+
+  /* ---------- entry point ---------- */
+  function parseStatement(pages) {
+    const L = pages.flat();
+    const key = detect(L.join('\n'));
+    if (!key) throw new Error('Unrecognised statement layout');
+    const out = key === 'enbd_noon' || key === 'enbd_lulu' ? parseEnbdCard(L, key) : key === 'ei' ? parseEI(L) : key === 'dib' ? parseDIB(L) : key === 'amex' ? parseAmex(L) : key === 'sbi' ? parseSBI(L) : parseBank(L);
+    const meta = CARDS[out.cardKey];
+    out.cardName = meta.name; out.ccy = meta.ccy;
+    out.id = out.cardKey + '_' + (out.period.to || out.summary.stmtDate);
+    out.ok = out.checks.every((c) => c.ok);
+    const seen = {};
+    out.txns.forEach((t) => {
+      t.ccy = meta.ccy; t.cardKey = out.cardKey;
+      t.merchant = cleanMerchant(t.desc);
+      const base = [out.cardKey, t.date, t.desc, t.amount, t.dir].join('|');
+      seen[base] = (seen[base] || 0) + 1;
+      t.id = hash(base + '|' + seen[base]);
+    });
+    return out;
+  }
+
+  const api = { parseStatement, extractPages, groupLines, detect, cleanMerchant, CARDS, nearestDate };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.StatementParsers = api;
+})(typeof window !== 'undefined' ? window : globalThis);
