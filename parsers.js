@@ -269,22 +269,28 @@
       totalDue, minDue, prevBalance: num(am[1]), credits: num(am[2]), purchases: num(am[3]), fees: num(am[4]), balance: num(am[5]),
     };
     const txns = [];
-    const re = new RegExp('^(\\d{2}) ([A-Za-z]{3}) (\\d{2}) (.+?) ' + AMT + ' ([DC])$');
+    const re = new RegExp('^(\\d{2}) ([A-Za-z]{3}) (\\d{2}) (.+?) ' + AMT + ' ([DCM])$'); // M = monthly instalment (EMI)
+    let emiTax = 0; // an EMI row's "EXCL TAX x" appears in the statement's debit and credit totals
     for (const l of L) {
       const tx = l.match(new RegExp('^((?:[ICS]?GST)\\b.*?) ' + AMT + ' ([DC])$')); // tax line has no date: use the row above
       if (tx && txns.length) { const pv = txns[txns.length - 1]; txns.push({ date: pv.date, postDate: pv.date, desc: tx[1], amount: num(tx[2]), dir: tx[3], type: 'fee' }); continue; }
       const m = l.match(re);
       if (!m || !(m[2].toUpperCase() in MON)) continue;
       const desc = m[4];
+      if (m[6] === 'M') {
+        const tx = desc.match(/EXCL TAX ([\d,]+\.\d{2})/); if (tx) emiTax += num(tx[1]);
+        txns.push({ date: dMonY(m[1], m[2], m[3]), postDate: dMonY(m[1], m[2], m[3]), desc, amount: num(m[5]), dir: 'D', type: 'installment' });
+        continue;
+      }
       txns.push({
         date: dMonY(m[1], m[2], m[3]), postDate: dMonY(m[1], m[2], m[3]), desc, amount: num(m[5]), dir: m[6],
         type: /PAYMENT RECEIVED/i.test(desc) ? 'payment' : /FUEL SURCHARGE WAIVER|CASHBACK/i.test(desc) ? 'cashback' : /FEE|CHARGE|GST|INTEREST/i.test(desc) ? 'fee' : 'purchase',
       });
     }
-    const D = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), C = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));
+    const D = sum(txns.filter((t) => t.dir === 'D' && t.type !== 'installment').map((t) => t.amount)), C = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));
     const checks = [
-      chkAny('Debits match statement', [[summary.purchases, D], [summary.purchases + summary.fees, D], [summary.purchases, sum(txns.filter((t) => t.dir === 'D' && t.type !== 'fee').map((t) => t.amount))]]),
-      chk('Credits match statement', summary.credits, C),
+      chkAny('Debits match statement', [[summary.purchases, D], [summary.purchases + summary.fees, D], [summary.purchases + summary.fees, D + emiTax], [summary.purchases, sum(txns.filter((t) => t.dir === 'D' && t.type !== 'fee' && t.type !== 'installment').map((t) => t.amount))]]),
+      chkAny('Credits match statement', [[summary.credits, C], [summary.credits, C + emiTax]]),
       chk('Previous - credits + debits = outstanding (SBI rounds)', summary.balance, summary.prevBalance - summary.credits + summary.purchases + summary.fees, 1.0),
     ];
     return { cardKey: 'sbi', last4: last, refs: [last], period: { from, to }, summary, txns, plans: [], checks };

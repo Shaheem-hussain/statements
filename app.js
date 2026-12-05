@@ -516,6 +516,14 @@
 
   /* ---------- shell ---------- */
   const TABS = [['overview', 'Overview'], ['dues', 'Dues'], ['spending', 'Spending'], ['plans', 'Installments'], ['cards', 'Cards'], ['sbi', 'SBI (INR)'], ['upload', 'Upload']];
+  /* ---------- theme: auto (system), light or dark ---------- */
+  const THEMES = ['auto', 'light', 'dark'];
+  function applyTheme(t) {
+    if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); else document.documentElement.removeAttribute('data-theme');
+  }
+  function getTheme() { try { return THEMES.includes(localStorage.getItem('theme')) ? localStorage.getItem('theme') : 'auto'; } catch (e) { return 'auto'; } }
+  function cycleTheme() { const n = THEMES[(THEMES.indexOf(getTheme()) + 1) % 3]; try { localStorage.setItem('theme', n); } catch (e) { /* ignore */ } applyTheme(n); render(); }
+  applyTheme(getTheme());
   function render() {
     const root = document.getElementById('app');
     const keepScroll = window.scrollY;
@@ -527,7 +535,7 @@
     document.body.classList.toggle('hide', S.hide);
     const views = { overview: vOverview, dues: vDues, spending: vSpending, plans: vPlans, cards: vCards, sbi: vSBI, upload: vUpload };
     const head = h('header', { class: 'top' }, h('div', { class: 'wrap row between' }, h('div', { class: 'brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('span', null, 'Statements')),
-      h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(S.hide), onclick: () => { S.hide = !S.hide; try { localStorage.setItem('hide', S.hide ? '1' : '0'); } catch (e) { /* ignore */ } render(); } }, S.hide ? 'Show amounts' : 'Hide amounts'), btn(S.sync && S.sync.state === 'work' ? 'Fetching…' : 'Fetch from Gmail', () => syncGmail(false), 'primary'))),
+      h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(S.hide), onclick: () => { S.hide = !S.hide; try { localStorage.setItem('hide', S.hide ? '1' : '0'); } catch (e) { /* ignore */ } render(); } }, S.hide ? 'Show amounts' : 'Hide amounts'), btn('Theme: ' + getTheme()[0].toUpperCase() + getTheme().slice(1), cycleTheme, 'ghost'), btn(S.sync && S.sync.state === 'work' ? 'Fetching…' : 'Fetch from Gmail', () => syncGmail(false), 'primary'))),
       h('nav', { class: 'wrap tabs', role: 'tablist' }, TABS.map((t) => h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), role: 'tab', 'aria-selected': String(S.tab === t[0]), onclick: () => { S.tab = t[0]; S.month = null; S.cat = 'All'; S.card = 'All'; S.q = ''; S.limit = 40; render(); window.scrollTo(0, 0); } }, t[1]))));
     const body = h('main', { class: 'wrap' }, S.storeNote ? h('div', { class: 'banner' }, S.storeNote) : null, syncCard(), views[S.tab](D));
     const kept = keepInputs(root);
