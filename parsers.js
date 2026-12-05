@@ -299,6 +299,21 @@
 
   /* ---------- ENBD current account ---------- */
   const NOISE = /^(Date Details|Date Description|Page \d|MR\.\.|Brought Forward|CARRIED FORWARD|Confirmation|Conﬁrmation|is received by|Statement Date|Statement of Account|POST BOX|UNITED ARAB|Emirates NBD Bank|Head Office|Tel \+971|Registered Details|Paid Up|Commercial Registration|Tax Registration|[؀-ۿ])/i;
+  // Who a transfer was to or from, as far as the bank prints it: a remark, a beneficiary name, a remitter, or a masked account.
+  function who(kind, lines) {
+    lines = lines.filter((x) => !/[؀-ۿ]|^Confirmation|^is received|^This is an electronically|^Page \d/i.test(x));
+    const acct = (lines.join(' ').match(/AE[\dA-Z]*-\dX+-X+-\d+/) || [])[0];
+    let party = '';
+    if (/BANKNET/.test(kind)) {
+      const i = lines.findIndex((x) => /REF ?NO|^O:-/.test(x));
+      party = (i >= 0 ? [lines[i].replace(/^.*?(REF ?NO:?-|O:-)[A-Z0-9]+\s*/, '')].concat(lines.slice(i + 1)) : lines.filter((x) => /^ADVANCE|NOTE|FOR /i.test(x))).filter((x) => x && !/^(TRANSFER|AMOUNT)$/i.test(x)).join(' ');
+    } else if (/TELEGRAPHIC/.test(kind)) {
+      party = lines.filter((x) => !/^RMA\b|^[A-Z0-9]{12,}$|TT REF/.test(x) || /^[0-9A-F]{10,} /.test(x)).map((x) => x.replace(/^[0-9A-F]{10,} /, '')).filter((x) => x && !/^[A-Z0-9]{12,}$/.test(x)).join(' ');
+    } else if (/REMITTANCE/.test(kind)) {
+      party = lines.filter((x) => !/TT REF|^\/REF\/|MANAGEMENT|RVICES/.test(x)).map((x) => x.replace(/^\d+ \/\d+\/\d+ /, '')).join(' ');
+    }
+    return { party: party.replace(/\s+/g, ' ').trim().slice(0, 60), acct };
+  }
   function parseBank(L) {
     const txt = L.join('\n');
     const iban = (txt.match(/AE\d{2} (?:\d{4} ){4}\d{3}/) || [''])[0];
@@ -350,7 +365,8 @@
       else if (/TRANSFER|REMITTANCE|IPI|IPP/.test(kind)) { type = 'transfer'; desc = kind + (d ? ' - ' + d.slice(0, 80) : ''); }
       else if (/CHEQUE BOOK|VALUE ADDED TAX|CHARGE/.test(kind)) { type = 'fee'; desc = kind.replace(/ FOR$/, ''); }
       else if (dir === 'D') desc = kind + (d ? ' - ' + d.slice(0, 80) : '');
-      txns.push({ date, postDate: date, desc, amount, dir, type, balance: bal, target, raw: kind });
+      const w = type === 'transfer' || type === 'income' ? who(kind, r.detail) : {};
+      txns.push({ date, postDate: date, desc, amount, dir, type, balance: bal, target, raw: kind, ...(w.party ? { party: w.party } : {}), ...(w.acct ? { acct: w.acct } : {}) });
     }
     const closing = prev;
     const D = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), C = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));

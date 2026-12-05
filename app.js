@@ -50,7 +50,7 @@
   /* ---------- state ---------- */
   const S = {
     tab: 'overview', from: '', to: '', month: null, cat: 'All', card: 'All', q: '', limit: 40,
-    statements: [], overrides: {}, manualPaid: {}, settings: { inrRate: '' }, profile: null, seen: {}, session: null, pin: null, locked: false, sync: null,
+    statements: [], overrides: {}, names: {}, manualPaid: {}, settings: { inrRate: '' }, profile: null, seen: {}, session: null, pin: null, locked: false, sync: null,
     persist: true, storeNote: '', loaded: false, uploads: [], hide: false, gate: '',
   };
   try { S.hide = localStorage.getItem('hide') === '1'; } catch (e) { /* storage may be unavailable */ }
@@ -72,6 +72,7 @@
         if (d.id === 'profile') S.profile = v;
         else if (d.id === 'rules') S.overrides = v.map || {};
         else if (d.id === 'paid') S.manualPaid = v.map || {};
+        else if (d.id === 'names') S.names = v.map || {};
         else if (d.id === 'settings') S.settings = Object.assign(S.settings, v);
         else if (d.id === 'seen') S.seen = v.map || {};
         else if (d.id === 'synclog') S.syncLog = v;
@@ -291,7 +292,7 @@
       h('input', { type: 'search', placeholder: 'Search merchants', value: S.q, 'aria-label': 'Search', oninput: (e) => { S.q = e.target.value; S.limit = 40; clearTimeout(S._t); S._t = setTimeout(() => { render(); const i = document.querySelector('input[type=search]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } }));
     const table = h('div', { class: 'tbl', role: 'table' }, f.slice(0, S.limit).map((r) => h('div', { class: 'tr', role: 'row' },
       h('div', { class: 'td date' }, dfmt(r.date)),
-      h('div', { class: 'td what' }, h('div', { class: 'strong' }, r.merchant || r.desc), h('div', { class: 'sub' }, P.CARDS[r.cardKey].name + (r.type === 'installment' ? ' · installment' : ''))),
+      h('div', { class: 'td what' }, h('div', { class: 'strong' }, r.merchant || r.desc), h('div', { class: 'sub' }, P.CARDS[r.cardKey].name + (r.type === 'installment' ? ' · installment' : '')), whoLine(r)),
       h('div', { class: 'td cat' }, h('select', { 'aria-label': 'Category for ' + r.merchant, onchange: (e) => { S.overrides[(r.merchant || '').toUpperCase()] = e.target.value; save('rules', { map: S.overrides }); render(); } }, A.CATEGORIES.map((c) => h('option', { value: c, selected: c === r.category }, c)))),
       h('div', { class: 'td num' }, amt(r.dir === 'D' ? r.amount : -r.amount, ccy)))));
     return h('div', { class: 'stack' },
@@ -302,6 +303,19 @@
       card(h('h2', { id: 'txns' }, S.cat !== 'All' ? S.cat + ' transactions' : 'Transactions'), f.length ? table : h('p', { class: 'sub' }, 'Nothing matches these filters.'),
         f.length > S.limit ? btn('Show more', () => { S.limit += 60; render(); }, 'link') : null,
         h('div', { class: 'note' }, 'Changing a category applies to every transaction from that merchant and is remembered.')));
+  }
+  // Name for a bank transfer: your own label first (kept per masked account, else per row), then what the statement printed.
+  const nameKey = (t) => (t.acct ? 'a:' + t.acct : 't:' + t.id);
+  const whoName = (t) => S.names[nameKey(t)] || t.party || '';
+  function whoLine(t) {
+    if (t.cardKey !== 'enbd_account' || (t.type !== 'transfer' && t.type !== 'income')) return null;
+    const n = whoName(t);
+    return h('div', { class: 'sub' }, (t.dir === 'D' ? 'To ' : 'From ') + (n || 'unknown') + ' ', btn(n ? 'Rename' : 'Add name', () => {
+      const v = window.prompt('Name for this ' + (t.acct ? 'account (applies to every transfer to it)' : 'transfer'), S.names[nameKey(t)] || t.party || '');
+      if (v === null) return;
+      if (v.trim()) S.names[nameKey(t)] = v.trim(); else delete S.names[nameKey(t)];
+      save('names', { map: S.names }); render();
+    }, 'link'));
   }
   function toTxns() { setTimeout(() => { const e = document.getElementById('txns'); if (e) e.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 60); }
   function vSpending(D) { if (!S.statements.length) return emptyState(); S._ccy = 'AED'; return spendingView(D, 'AED', null); }
@@ -449,7 +463,7 @@
           const note = t.type === 'card_payment' ? 'Card payment' + (linked.has(t.id) ? ' \u00B7 matched to a card statement' : '') : (t.type === 'transfer' && linked.has(t.id) ? 'Matched to a card payment' : t.type);
           return h('div', { class: 'tr' },
             h('div', { class: 'td date' }, dfmt(t.date)),
-            h('div', { class: 'td what' }, h('div', { class: 'strong' }, t.desc), h('div', { class: 'sub' }, note)),
+            h('div', { class: 'td what' }, h('div', { class: 'strong' }, t.desc), h('div', { class: 'sub' }, note), whoLine(t)),
             h('div', { class: 'td num' }, amt(t.dir === 'D' ? -t.amount : t.amount, 'AED', t.dir === 'C' ? 'plus' : '')));
         })));
     }
