@@ -126,9 +126,7 @@
       const pages = await openPdf(buf, manualPw);
       const st = P.parseStatement(pages);
       item.stmt = st; item.state = st.ok ? 'ok' : 'warn';
-      const i = S.statements.findIndex((x) => x.id === st.id);
-      if (i >= 0) S.statements[i] = st; else S.statements.push(st);
-      await save('st_' + st.id, st);
+      await addStatement(st);
       delete item.buf;
     } catch (e) {
       item.state = 'error';
@@ -430,6 +428,8 @@
     catch (e) { S.gate = e.message || 'Sign-in failed.'; render(); }
   }
   function addStatement(st) {
+    S.statements.filter((x) => x.cardKey === st.cardKey && x.id !== st.id && x.summary && st.summary && x.summary.stmtDate === st.summary.stmtDate)
+      .forEach((x) => { S.statements = S.statements.filter((y) => y.id !== x.id); remove('st_' + x.id); }); // same statement saved under an old wrong id
     const i = S.statements.findIndex((x) => x.id === st.id);
     if (i >= 0) S.statements[i] = st; else S.statements.push(st);
     return save('st_' + st.id, st);

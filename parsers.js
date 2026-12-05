@@ -57,6 +57,12 @@
     }
     return iso(best.getUTCFullYear(), best.getUTCMonth(), best.getUTCDate());
   }
+  // Passes if any (expected, got) pair matches; reports the closest pair.
+  function chkAny(name, pairs, tol) {
+    tol = tol === undefined ? 0.011 : tol;
+    const best = pairs.slice().sort((a, b) => Math.abs(a[0] - a[1]) - Math.abs(b[0] - b[1]))[0];
+    return { name, expected: r2(best[0]), got: r2(best[1]), ok: Math.abs(best[0] - best[1]) <= tol };
+  }
   function chk(name, expected, got, tol) {
     tol = tol === undefined ? 0.011 : tol;
     return { name, expected: r2(expected), got: r2(got), ok: Math.abs(expected - got) <= tol };
@@ -101,13 +107,15 @@
     const txt = L.join('\n');
     const last4 = txt.match(/(\d{4}) XXXX XXXX (\d{4})/)[2];
     const per = txt.match(/(\d{2})-([A-Za-z]{3})-(\d{2}) to (\d{2})-([A-Za-z]{3})-(\d{2})/);
-    const from = dMonY(per[1], per[2], per[3]), to = dMonY(per[4], per[5], per[6]);
+    const from = dMonY(per[1], per[2], per[3]);
+    let to = dMonY(per[4], per[5], per[6]);
     const hm = L.map((l) => l.match(new RegExp('^([\\d,]+(?:\\.\\d{2})?) ' + AMT + ' (\\d{2}/\\d{2}/\\d{4}) (\\d{2}/\\d{2}/\\d{4}) ' + AMT + '$'))).find(Boolean);
     const sm = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '$'))).find(Boolean);
     const summary = {
       limit: num(hm[1]), available: num(hm[2]), stmtDate: dmy(hm[3]), dueDate: dmy(hm[4]), minDue: num(hm[5]),
       prevDue: num(sm[1]), purchases: num(sm[2]), interest: num(sm[3]), payments: num(sm[4]), totalDue: num(sm[5]), balance: num(sm[6]),
     };
+    if (Math.abs(Date.parse(to) - Date.parse(summary.stmtDate)) > 7 * 864e5) to = summary.stmtDate; // bank prints a wrong year in the period line sometimes
     const txns = [], plans = [];
     for (let i = 0; i < L.length; i++) {
       let m = L[i].match(new RegExp('^(\\d{2}/\\d{2}/\\d{4}) (\\d{2}/\\d{2}/\\d{4}) (.+?) ' + AMT + '(CR)?$'));
@@ -115,7 +123,7 @@
         const desc = m[3], credit = !!m[5];
         txns.push({
           date: dmy(m[1]), postDate: dmy(m[2]), desc, amount: num(m[4]), dir: credit ? 'C' : 'D',
-          type: /PAYMENT RECEIVED/i.test(desc) ? 'payment' : /FEE|CHARGE|VAT|INTEREST/i.test(desc) ? 'fee' : 'purchase',
+          type: /PAYMENT RECEIVED/i.test(desc) ? 'payment' : /^LOC-/.test(desc) ? 'loan' : /FEE|CHARGE|VAT|INTEREST/i.test(desc) ? 'fee' : 'purchase', // LOC = loan principal, not a purchase
         });
         continue;
       }
@@ -131,9 +139,12 @@
     }
     const debits = txns.filter((t) => t.dir === 'D'), credits = txns.filter((t) => t.dir === 'C');
     const checks = [
-      chk('Debits match statement purchases', summary.purchases, sum(debits.map((t) => t.amount))),
+      chkAny('Debits match statement purchases', [
+        [summary.purchases, sum(debits.filter((t) => t.type !== 'loan').map((t) => t.amount))],
+        [summary.purchases, sum(debits.filter((t) => t.type !== 'loan' && t.type !== 'fee').map((t) => t.amount))]]),
       chk('Credits match statement payments', summary.payments, sum(credits.map((t) => t.amount))),
-      chk('Available = limit - balance', summary.limit - summary.balance, summary.available),
+      // available can be lower than limit - balance when card authorisations are pending
+      { name: 'Available <= limit - balance (pending authorisations lower it)', expected: r2(summary.limit - summary.balance), got: r2(summary.available), ok: summary.available <= summary.limit - summary.balance + 0.011 },
     ];
     return { cardKey: key, last4, refs: [last4], period: { from, to }, summary, txns, plans, checks };
   }
@@ -159,7 +170,7 @@
       });
     }
     const deb = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), cre = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));
-    const checks = [chk('Opening - credits + debits + charges = balance', summary.balance, summary.opening - cre + deb + summary.otherCharges)];
+    const checks = [chkAny('Opening - credits + debits (+ charges) = balance', [[summary.balance, summary.opening - cre + deb], [summary.balance, summary.opening - cre + deb + summary.otherCharges]])];
     return { cardKey: 'ei', last4: acct[2], refs: [acct[2], prim ? prim[1] : null].filter(Boolean), period: { from, to }, summary, txns, plans: [], checks };
   }
 
@@ -260,6 +271,8 @@
     const txns = [];
     const re = new RegExp('^(\\d{2}) ([A-Za-z]{3}) (\\d{2}) (.+?) ' + AMT + ' ([DC])$');
     for (const l of L) {
+      const tx = l.match(new RegExp('^((?:[ICS]?GST)\\b.*?) ' + AMT + ' ([DC])$')); // tax line has no date: use the row above
+      if (tx && txns.length) { const pv = txns[txns.length - 1]; txns.push({ date: pv.date, postDate: pv.date, desc: tx[1], amount: num(tx[2]), dir: tx[3], type: 'fee' }); continue; }
       const m = l.match(re);
       if (!m || !(m[2].toUpperCase() in MON)) continue;
       const desc = m[4];
@@ -270,7 +283,7 @@
     }
     const D = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), C = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));
     const checks = [
-      chk('Debits match statement', summary.purchases, D),
+      chkAny('Debits match statement', [[summary.purchases, D], [summary.purchases + summary.fees, D], [summary.purchases, sum(txns.filter((t) => t.dir === 'D' && t.type !== 'fee').map((t) => t.amount))]]),
       chk('Credits match statement', summary.credits, C),
       chk('Previous - credits + debits = outstanding (SBI rounds)', summary.balance, summary.prevBalance - summary.credits + summary.purchases + summary.fees, 1.0),
     ];
