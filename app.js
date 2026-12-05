@@ -446,10 +446,10 @@
     const c = { added: 0, same: 0, locked: 0, skipped: 0, found: 0, why: [] };
     try {
       const tok = await (auto ? Auth.silent() : Auth.token());
-      S.sync.msg = 'Looking for statements'; render();
+      syncMsg('Looking for statements');
       const last = S.settings.lastSync, days = full ? Math.min(1460, Math.round(full * 30.5)) : last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
       const r = await Gm.fetchPdfs(tok, { days, seen: full ? {} : S.seen, onFile: async (f) => {
-        S.sync.msg = 'Reading ' + f.name; render();
+        syncMsg('Reading ' + f.name);
         try { const st = P.parseStatement(await openPdf(f.buf)); const had = S.statements.some((x) => x.id === st.id); await addStatement(st); S.seen[f.key] = 1; if (had) c.same++; else c.added++; }
         catch (e) {
           if (e && e.name === 'PasswordException') { c.locked++; S.uploads.unshift({ name: f.name, state: 'error', needPw: true, buf: f.buf, msg: 'The saved password rules did not open this file. Enter its password below.' }); }
@@ -492,7 +492,7 @@
   }
   function syncCard() {
     const y = S.sync; if (!y) return null;
-    if (y.state === 'work') return h('div', { class: 'banner info', role: 'status' }, y.msg + '…');
+    if (y.state === 'work') return h('div', { class: 'banner info', role: 'status', id: 'syncmsg' }, y.msg + '…');
     if (y.state === 'error') return h('div', { class: 'banner', role: 'alert' }, y.msg);
     const c = y.c, bits = [];
     bits.push(c.added ? 'Added ' + c.added + ' statement' + (c.added > 1 ? 's' : '') : 'No new statements');
@@ -530,8 +530,30 @@
       h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(S.hide), onclick: () => { S.hide = !S.hide; try { localStorage.setItem('hide', S.hide ? '1' : '0'); } catch (e) { /* ignore */ } render(); } }, S.hide ? 'Show amounts' : 'Hide amounts'), btn(S.sync && S.sync.state === 'work' ? 'Fetching…' : 'Fetch from Gmail', () => syncGmail(false), 'primary'))),
       h('nav', { class: 'wrap tabs', role: 'tablist' }, TABS.map((t) => h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), role: 'tab', 'aria-selected': String(S.tab === t[0]), onclick: () => { S.tab = t[0]; S.month = null; S.cat = 'All'; S.card = 'All'; S.q = ''; S.limit = 40; render(); window.scrollTo(0, 0); } }, t[1]))));
     const body = h('main', { class: 'wrap' }, S.storeNote ? h('div', { class: 'banner' }, S.storeNote) : null, syncCard(), views[S.tab](D));
+    const kept = keepInputs(root);
     root.replaceChildren(head, body, tip);
+    restoreInputs(root, kept);
     window.scrollTo(0, keepScroll);
+  }
+  // render() rebuilds the page; keep typed text and focus in text fields across it.
+  const textIn = (root) => Array.from(root.querySelectorAll('input')).filter((e) => /^(text|search|password|tel|email|number|)$/.test(e.type));
+  const inKey = (e) => [e.name, e.placeholder, e.getAttribute('aria-label')].join('|');
+  function keepInputs(root) {
+    return { act: document.activeElement, list: textIn(root).map((e) => ({ k: inKey(e), v: e.value, a: e === document.activeElement, s: e.selectionStart, e: e.selectionEnd })) };
+  }
+  function restoreInputs(root, kept) {
+    const now = textIn(root);
+    kept.list.forEach((o, i) => {
+      const e = now[i];
+      if (!e || inKey(e) !== o.k) return;
+      if (e.value !== o.v) e.value = o.v;
+      if (o.a) { e.focus(); try { e.setSelectionRange(o.s, o.e); } catch (x) { /* number inputs */ } }
+    });
+  }
+  function syncMsg(msg) { // progress text only: no full re-render, so typing is not interrupted
+    S.sync.msg = msg;
+    const el = document.getElementById('syncmsg');
+    if (el) el.textContent = msg + '…'; else render();
   }
 
   document.addEventListener('DOMContentLoaded', () => {
