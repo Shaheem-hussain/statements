@@ -74,6 +74,7 @@
         else if (d.id === 'paid') S.manualPaid = v.map || {};
         else if (d.id === 'settings') S.settings = Object.assign(S.settings, v);
         else if (d.id === 'seen') S.seen = v.map || {};
+        else if (d.id === 'synclog') S.syncLog = v;
         else if (d.id === 'session') S.session = v;
         else if (d.id === 'pin') S.pin = v;
         else if (d.id.slice(0, 3) === 'st_') S.statements.push(v);
@@ -336,6 +337,43 @@
     if (s.cardKey === 'enbd_account' && s.period.from && s.period.to) return new Date((Date.parse(s.period.from) + Date.parse(s.period.to)) / 2).toISOString().slice(0, 7);
     return (genDate(s) || '').slice(0, 7);
   }
+  /* ---------- debugging: Gmail search for one card and month, and the last scan's log ---------- */
+  const SENDERS = { enbd_noon: 'emiratesnbd OR enbd', enbd_lulu: 'emiratesnbd OR enbd', enbd_account: 'emiratesnbd OR enbd', ei: 'emiratesislamic', dib: 'dib.ae OR dubaiislamic', amex: 'americanexpress OR aexp', sbi: 'sbicard' };
+  const gd = (d) => d.getUTCFullYear() + '/' + (d.getUTCMonth() + 1) + '/' + d.getUTCDate();
+  async function probeMonth(card, m) {
+    const y = +m.slice(0, 4), mo = +m.slice(5, 7) - 1;
+    const q = 'from:(' + SENDERS[card] + ') after:' + gd(new Date(Date.UTC(y, mo, -4))) + ' before:' + gd(new Date(Date.UTC(y, mo + 1, 6)));
+    S.probe = { title: P.CARDS[card].name + ', ' + mlabel(m), q, state: 'work' }; render();
+    try { S.probe.rows = await Gm.probe(await Auth.token(), q); S.probe.state = 'done'; }
+    catch (e) { S.probe.state = 'error'; S.probe.msg = (e && e.message) || 'Search failed'; }
+    render();
+  }
+  const dt = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  function probeCard() {
+    const p = S.probe; if (!p) return null;
+    let body;
+    if (p.state === 'work') body = h('p', { class: 'sub' }, 'Searching Gmail…');
+    else if (p.state === 'error') body = h('div', { class: 'banner', role: 'alert' }, p.msg);
+    else if (!p.rows.length) body = h('p', null, 'Gmail has no email from this sender in that window. The statement was not sent, was deleted, or came from another address or mailbox.');
+    else body = h('div', { class: 'tbl' }, p.rows.map((r) => h('div', { class: 'tr' }, h('div', { class: 'td date' }, dt(r.date)),
+      h('div', { class: 'td what' }, h('div', { class: 'strong' }, r.subject || '(no subject)'), h('div', { class: 'sub' }, r.from), h('div', { class: 'sub' }, r.files.length ? 'Files: ' + r.files.join(', ') : 'No attachment: probably a link, so add the PDF by hand')))));
+    return card(h('div', { class: 'row between' }, h('h2', null, 'Gmail search: ' + p.title), btn('Close', () => { S.probe = null; render(); }, 'link')),
+      h('div', { class: 'sub' }, 'Window: ' + p.q), body);
+  }
+  function logText(L) {
+    return ['FETCH LOG', 'Scan: ' + new Date(L.at).toISOString() + ', looked back ' + L.days + ' days', ''].concat(L.rows.map((r) => [new Date(r.date).toISOString().slice(0, 10), r.from, r.subject, r.file, r.result].join(' | '))).join('\n');
+  }
+  function logCard() {
+    const L = S.syncLog; if (!L) return null;
+    const bad = (r) => !/^(saved|replaced|already read)/.test(r.result);
+    const all = S.logAll, rows = L.rows.filter((r) => all || bad(r));
+    return card(h('div', { class: 'row between' }, h('h2', null, 'Last fetch log'), h('div', { class: 'row' },
+      btn(all ? 'Show only problems' : 'Show everything', () => { S.logAll = !all; render(); }, 'link'),
+      btn('Download', () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([logText(L)], { type: 'text/plain' })); a.download = 'fetch-log.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); }, 'link'))),
+      h('div', { class: 'sub' }, 'Scan on ' + new Date(L.at).toLocaleString() + ', ' + L.days + ' days back, ' + L.rows.length + ' files or emails, ' + L.rows.filter(bad).length + ' problems. Contains senders and subjects.'),
+      rows.length ? h('div', { class: 'tbl' }, rows.slice(0, 120).map((r) => h('div', { class: 'tr' }, h('div', { class: 'td date' }, dt(r.date)),
+        h('div', { class: 'td what' }, h('div', { class: 'strong' }, r.file), h('div', { class: 'sub' }, r.from + ' · ' + r.subject), h('div', { class: bad(r) ? 'sub bad' : 'sub' }, r.result))))) : h('p', { class: 'sub' }, 'No problems.'));
+  }
   function coverageCard() {
     const n = S.covN || 12, keys = {};
     S.statements.forEach((s) => { const k = coverKey(s); if (k) (keys[s.cardKey] = keys[s.cardKey] || {})[k] = (keys[s.cardKey][k] || []).concat([s]); });
@@ -349,7 +387,8 @@
       const cells = months.map((m) => {
         const f = (keys[c] || {})[m];
         if (f) { const bad = f.some((x) => !x.ok); return h('td', { class: 'cv ' + (bad ? 'chk' : 'ok'), title: f.length + ' statement' + (f.length > 1 ? 's' : '') + (bad ? ' · needs review' : '') }, bad ? '!' : '✓'); }
-        if (first && m > first) { missing++; return h('td', { class: 'cv miss', title: 'No statement found' }, '✗'); }
+        if (m >= todayIso().slice(0, 7) && !f) return h('td', { class: 'cv none', title: 'Not due yet' }, '…');
+        if (first && m > first) { missing++; return h('td', { class: 'cv miss', title: 'Tap to search Gmail for this month' }, h('button', { class: 'cvb', type: 'button', 'aria-label': 'Search Gmail: ' + P.CARDS[c].name + ' ' + m, onclick: () => probeMonth(c, m) }, '✗')); }
         return h('td', { class: 'cv none', title: first ? 'Before the first statement found' : 'No statement found for this card' }, first ? '·' : '–');
       });
       return h('tr', null, h('th', { scope: 'row', class: 'cvl' }, P.CARDS[c].name), cells);
@@ -388,7 +427,7 @@
             h('div', { class: 'td num' }, amt(t.dir === 'D' ? -t.amount : t.amount, 'AED', t.dir === 'C' ? 'plus' : '')));
         })));
     }
-    return h('div', { class: 'stack' }, coverage, bank, h('div', { class: 'grid2' }, blocks));
+    return h('div', { class: 'stack' }, coverage, probeCard(), logCard(), bank, h('div', { class: 'grid2' }, blocks));
   }
 
   function vSBI(D) {
@@ -484,13 +523,14 @@
       const last = S.settings.lastSync, days = full ? Math.min(1460, Math.round(full * 30.5)) : last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
       const r = await Gm.fetchPdfs(tok, { days, seen: full ? {} : S.seen, onFile: async (f) => {
         syncMsg('Reading ' + f.name);
-        try { const st = P.parseStatement(await openPdf(f.buf)); const had = S.statements.some((x) => x.id === st.id); await addStatement(st); S.seen[f.key] = 1; if (had) c.same++; else c.added++; }
+        try { const st = P.parseStatement(await openPdf(f.buf)); const had = S.statements.some((x) => x.id === st.id); await addStatement(st); S.seen[f.key] = 1; if (had) c.same++; else c.added++; return (had ? 'replaced ' : 'saved ') + st.id + (st.ok ? '' : ' (needs review)'); }
         catch (e) {
-          if (e && e.name === 'PasswordException') { c.locked++; S.uploads.unshift({ name: f.name, state: 'error', needPw: true, buf: f.buf, msg: 'The saved password rules did not open this file. Enter its password below.' }); }
-          else { S.seen[f.key] = 1; c.skipped++; c.why.push(f.name + ': ' + ((e && e.message) || 'unreadable')); }
+          if (e && e.name === 'PasswordException') { c.locked++; S.uploads.unshift({ name: f.name, state: 'error', needPw: true, buf: f.buf, msg: 'The saved password rules did not open this file. Enter its password below.' }); return 'LOCKED: password not accepted'; }
+          else { S.seen[f.key] = 1; c.skipped++; c.why.push(f.name + ': ' + ((e && e.message) || 'unreadable')); return 'NOT READ: ' + ((e && e.message) || 'unreadable'); }
         }
       } });
       c.found = r.files; c.emails = r.messages;
+      S.syncLog = { schema_version: 1, at: Date.now(), days, rows: r.log.slice(0, 800) }; await save('synclog', S.syncLog);
       S.settings.lastSync = Date.now();
       await save('settings', S.settings); await save('seen', { map: S.seen });
       S.sync = { state: 'done', c };

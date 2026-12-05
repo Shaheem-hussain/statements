@@ -29,19 +29,35 @@
       ids = ids.concat((r.messages || []).map((m) => m.id)); page = r.nextPageToken;
     } while (page && ids.length < 1000);
     let n = 0;
+    const log = []; // one row per PDF (or per email without one): what happened to it
     for (const id of ids) {
       const m = await api('/messages/' + id + '?format=full', tok);
-      const from = ((m.payload.headers || []).find((x) => x.name.toLowerCase() === 'from') || {}).value || '';
-      for (const p of pdfParts(m.payload, [])) {
-        if (SKIP.test(p.filename) || SKIP.test(from)) continue;
+      const from = hdr(m, 'from'), subject = hdr(m, 'subject'), date = +m.internalDate || 0;
+      const parts = pdfParts(m.payload, []);
+      if (!parts.length) log.push({ date, from, subject, file: '(no PDF attached)', result: 'ignored' });
+      for (const p of parts) {
+        const row = { date, from, subject, file: p.filename, result: '' };
+        log.push(row);
+        if (SKIP.test(p.filename) || SKIP.test(from)) { row.result = 'skipped (Payit)'; continue; }
         const key = id + ':' + p.filename + ':' + (p.body.size || 0);
-        if (opts.seen[key]) continue;
+        if (opts.seen[key]) { row.result = 'already read'; continue; }
         const d = p.body.data ? p.body.data : (await api('/messages/' + id + '/attachments/' + p.body.attachmentId, tok)).data;
         n++;
-        await opts.onFile({ name: p.filename, key, buf: toBuf(d), from, date: +m.internalDate || 0 });
+        row.result = (await opts.onFile({ name: p.filename, key, buf: toBuf(d), from, date })) || 'read';
       }
     }
-    return { messages: ids.length, files: n };
+    return { messages: ids.length, files: n, log };
   }
-  window.PwaGmail = { fetchPdfs };
+  // Lists emails matching q with their attachment names (any type), for finding out why a statement is missing.
+  async function probe(tok, q) {
+    const r = await api('/messages?maxResults=30&q=' + encodeURIComponent(q), tok), rows = [];
+    for (const x of r.messages || []) {
+      const m = await api('/messages/' + x.id + '?format=full', tok), files = [];
+      (function walk(p) { if (p.filename) files.push(p.filename); (p.parts || []).forEach(walk); })(m.payload);
+      rows.push({ date: +m.internalDate || 0, from: hdr(m, 'from'), subject: hdr(m, 'subject'), files });
+    }
+    return rows;
+  }
+  function hdr(m, name) { return ((m.payload.headers || []).find((x) => x.name.toLowerCase() === name) || {}).value || ''; }
+  window.PwaGmail = { fetchPdfs, probe };
 })();
