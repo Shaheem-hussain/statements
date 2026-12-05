@@ -19,10 +19,11 @@
   }
   // Statement senders only; tax invoices, notifications and on-demand copies are skipped.
   const KEYS = 'from:(statement@emiratesnbd.com OR estatement@emiratesislamic.ae OR e-statement@americanexpress.ae OR statements@sbicard.com OR i.statement@dib.ae)'; // exact statement senders only
-  const SKIP = /payit/i; // wallet statements are not tracked
+  const NOT = '-subject:("transfer advice" OR "booking confirmation" OR "tax invoice")'; // same sender, not statements
+  const SKIP = /payit|TTadvice|SwiftMessage/i; // wallet statements are not tracked
   // Calls onFile({name,key,buf,from,date}) for each PDF attachment not listed in seen.
   async function fetchPdfs(tok, opts) {
-    const q = 'has:attachment filename:pdf (' + KEYS + ') newer_than:' + opts.days + 'd';
+    const q = 'has:attachment filename:pdf (' + KEYS + ') ' + NOT + ' newer_than:' + opts.days + 'd';
     let ids = [], page = '';
     do {
       const r = await api('/messages?maxResults=50&q=' + encodeURIComponent(q) + (page ? '&pageToken=' + page : ''), tok);
