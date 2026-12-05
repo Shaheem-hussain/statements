@@ -50,8 +50,13 @@
   }
   // Lists emails matching q with their attachment names (any type), for finding out why a statement is missing.
   async function probe(tok, q) {
-    const r = await api('/messages?maxResults=30&q=' + encodeURIComponent(q), tok), rows = [];
-    for (const x of r.messages || []) {
+    const ids = []; // emails with attachments first, so promotional mail from the same sender cannot push statements out of the 30
+    for (const qq of [q + ' has:attachment', q]) {
+      const r = await api('/messages?maxResults=30&q=' + encodeURIComponent(qq), tok);
+      for (const x of r.messages || []) if (ids.length < 30 && !ids.some((y) => y.id === x.id)) ids.push(x);
+    }
+    const rows = [];
+    for (const x of ids) {
       const m = await api('/messages/' + x.id + '?format=full', tok), files = [];
       (function walk(p) { if (p.filename) files.push(p.filename); (p.parts || []).forEach(walk); })(m.payload);
       rows.push({ id: x.id, date: +m.internalDate || 0, from: hdr(m, 'from'), subject: hdr(m, 'subject'), files, pdfs: pdfParts(m.payload, []).map((p) => ({ name: p.filename, attId: p.body.attachmentId, data: p.body.data })) });
