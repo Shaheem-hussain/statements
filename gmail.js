@@ -18,7 +18,7 @@
     return out;
   }
   // Only issuers the parser supports (sender or text): AMEX, SBI, DIB, Emirates Islamic, ENBD noon/LuLu/account.
-  const KEYS = 'from:(americanexpress OR aexp OR sbicard OR dib.ae OR dubaiislamic OR emiratesislamic OR emiratesnbd OR enbd) OR "american express" OR "sbi card" OR "dubai islamic" OR "emirates islamic" OR "emirates nbd" OR noon OR lulu';
+  const KEYS = 'from:(i.statement@dib.ae OR statement@emiratesnbd.com OR estatement@emiratesislamic.ae OR statement@americanexpress.ae OR americanexpress OR aexp OR sbicard OR dib.ae OR dubaiislamic OR emiratesislamic OR emiratesnbd OR enbd) OR "american express" OR "sbi card" OR "dubai islamic" OR "emirates islamic" OR "emirates nbd" OR noon OR lulu';
   const SKIP = /payit/i; // wallet statements are not tracked
   // Calls onFile({name,key,buf,from,date}) for each PDF attachment not listed in seen.
   async function fetchPdfs(tok, opts) {
