@@ -359,7 +359,7 @@
   const gd = (d) => d.getUTCFullYear() + '/' + (d.getUTCMonth() + 1) + '/' + d.getUTCDate();
   async function probeMonth(card, m) {
     const y = +m.slice(0, 4), mo = +m.slice(5, 7) - 1;
-    const q = 'from:(' + SENDERS[card] + ') after:' + gd(new Date(Date.UTC(y, mo, -4))) + ' before:' + gd(new Date(Date.UTC(y, mo + 1, 6)));
+    const q = 'from:(' + SENDERS[card] + ') after:' + gd(new Date(Date.UTC(y, mo, 1))) + ' before:' + gd(new Date(Date.UTC(y, mo + 1, 6)));
     S.probe = { title: P.CARDS[card].name + ', ' + mlabel(m), q, state: 'work' }; render();
     try { S.probe.rows = await Gm.probe(await Auth.token(), q); S.probe.state = 'done'; }
     catch (e) { S.probe.state = 'error'; S.probe.msg = (e && e.message) || 'Search failed'; }
@@ -453,8 +453,10 @@
             h('div', { class: 'td num' }, amt(t.dir === 'D' ? -t.amount : t.amount, 'AED', t.dir === 'C' ? 'plus' : '')));
         })));
     }
-    return h('div', { class: 'stack' }, coverage, probeCard(), logCard(), bank, h('div', { class: 'grid2' }, blocks));
+    return h('div', { class: 'stack' }, coverage, probeCard(), bank, h('div', { class: 'grid2' }, blocks));
   }
+
+  function vLog() { return h('div', { class: 'stack' }, logCard() || card(h('h2', null, 'Last fetch log'), h('p', { class: 'sub' }, 'No scan yet. Press a Rescan button first.'))); }
 
   function vSBI(D) {
     const sbi = D.latest.sbi;
@@ -618,7 +620,7 @@
   }
 
   /* ---------- shell ---------- */
-  const TABS = [['overview', 'Overview'], ['dues', 'Dues'], ['spending', 'Spending'], ['plans', 'Installments'], ['cards', 'Cards'], ['sbi', 'SBI (INR)'], ['upload', 'Upload']];
+  const TABS = [['overview', 'Overview'], ['dues', 'Dues'], ['spending', 'Spending'], ['plans', 'Installments'], ['cards', 'Cards'], ['sbi', 'SBI (INR)'], ['upload', 'Upload'], ['log', 'Scan log']];
   /* ---------- theme: auto (system), light or dark ---------- */
   const THEMES = ['auto', 'light', 'dark'];
   function applyTheme(t) {
@@ -636,7 +638,7 @@
     const D = A.build(S.statements, { today: todayIso(), overrides: S.overrides, manualPaid: S.manualPaid });
     S._D = D;
     document.body.classList.toggle('hide', S.hide);
-    const views = { overview: vOverview, dues: vDues, spending: vSpending, plans: vPlans, cards: vCards, sbi: vSBI, upload: vUpload };
+    const views = { overview: vOverview, dues: vDues, spending: vSpending, plans: vPlans, cards: vCards, sbi: vSBI, upload: vUpload, log: vLog };
     const head = h('header', { class: 'top' }, h('div', { class: 'wrap row between' }, h('div', { class: 'brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('span', null, 'Statements')),
       h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(S.hide), onclick: () => { S.hide = !S.hide; try { localStorage.setItem('hide', S.hide ? '1' : '0'); } catch (e) { /* ignore */ } render(); } }, S.hide ? 'Show amounts' : 'Hide amounts'), btn('Theme: ' + getTheme()[0].toUpperCase() + getTheme().slice(1), cycleTheme, 'ghost'), btn(S.sync && S.sync.state === 'work' ? 'Fetching…' : 'Fetch from Gmail', () => syncGmail(false), 'primary'))),
       h('nav', { class: 'wrap tabs', role: 'tablist' }, TABS.map((t) => h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), role: 'tab', 'aria-selected': String(S.tab === t[0]), onclick: () => { S.tab = t[0]; S.month = null; S.cat = 'All'; S.card = 'All'; S.q = ''; S.limit = 40; render(); window.scrollTo(0, 0); } }, t[1]))));
