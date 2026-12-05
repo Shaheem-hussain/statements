@@ -4,7 +4,7 @@
   const r2 = (x) => Math.round(x * 100) / 100;
   const day = (iso) => Date.parse(iso + 'T00:00:00Z') / 86400000;
 
-  const CATEGORIES = ['Groceries', 'Dining', 'Fuel', 'Transport', 'Car care', 'Travel', 'Remittance', 'Bills & subscriptions', 'Government & fees', 'Insurance', 'Shopping', 'Leisure', 'Services', 'Installments', 'Bank fees', 'Other'];
+  const CATEGORIES = ['Groceries', 'Dining', 'Fuel', 'Transport', 'Car care', 'Travel', 'Remittance', 'Bills & subscriptions', 'Government & fees', 'Insurance', 'Shopping', 'Leisure', 'Services', 'Installments', 'Bank fees', 'Transfers', 'Cash', 'Other'];
   const RULES = [
     [/ASPORA/, 'Remittance'],
     [/AIR ARABIA|AIRLINE|FLYDUBAI|EMIRATES AIR|BOOKING\.COM|HOTEL|DTPC/, 'Travel'],
@@ -25,6 +25,8 @@
     if (overrides && overrides[m]) return overrides[m];
     if (t.type === 'installment') return 'Installments';
     if (t.type === 'fee') return 'Bank fees';
+    if (t.type === 'transfer') return 'Transfers';
+    if (t.type === 'cash') return 'Cash';
     for (const [re, cat] of RULES) if (re.test(m)) return cat;
     return 'Other';
   }
@@ -104,9 +106,10 @@
         const isBank = s.cardKey === 'enbd_account';
         if (isBank && internal.has(t.id)) continue;
         if (t.type === 'salam') continue;
-        const spend = (t.type === 'purchase' || t.type === 'fee' || t.type === 'installment');
-        const cat = isBank && t.type === 'transfer' ? 'Transfers' : categorize(t, overrides);
-        rows.push({ ...t, stmtId: s.id, cardName: s.cardName, category: cat, spend: spend && !(isBank && t.type === 'transfer'), month: t.date.slice(0, 7) });
+        // account money out counts as spending unless it is a card payment (already in the card's own statement)
+        const bankOut = isBank && t.dir === 'D' && (t.type === 'transfer' || t.type === 'cash' || t.type === 'other');
+        const spend = (t.type === 'purchase' || t.type === 'fee' || t.type === 'installment' || bankOut);
+        rows.push({ ...t, stmtId: s.id, cardName: s.cardName, category: categorize(t, overrides), spend, month: t.date.slice(0, 7) });
       }
     }
     rows.sort((a, b) => (a.date < b.date ? 1 : -1));

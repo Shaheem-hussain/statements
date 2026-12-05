@@ -319,9 +319,12 @@
       if (/CREDIT CARD PAYMENT/.test(kind)) { type = 'card_payment'; const c = d.match(/CC NO\.-\d{4}-\dX+-X+-(\d{4})/) || d.match(/(\d{4})\s*$/); target = c ? c[1] : null; desc = 'Card payment ' + (target || ''); }
       else if (/POS-PURCHASE/.test(kind)) { type = 'purchase'; const mm = r.detail.find((x, i) => /^CARD NO/.test(r.detail[i - 1] || '')); desc = mm ? mm.replace(/:AE$/, '') : kind; }
       else if (/SALARY/.test(kind)) { type = 'income'; desc = 'Salary'; }
-      else if (/TELEGRAPHIC/.test(kind)) { type = 'transfer'; desc = 'Telegraphic transfer'; }
-      else if (/BANKNET/.test(kind)) { type = 'transfer'; const note = r.detail.find((x) => /^ADVANCE|NOTE|FOR /i.test(x)); desc = 'Mobile transfer' + (note ? ' - ' + note : ''); }
+      else if (/TELEGRAPHIC/.test(kind)) { type = 'transfer'; desc = 'Telegraphic transfer' + (d ? ' - ' + d.slice(0, 80) : ''); }
+      else if (/BANKNET/.test(kind)) { type = 'transfer'; const note = r.detail.find((x) => /^ADVANCE|NOTE|FOR /i.test(x)); desc = 'Mobile transfer - ' + (note || d.slice(0, 80) || 'no details'); }
+      else if (/ATM|CASH WITHDRAWAL|CASH WDL/.test(kind) && dir === 'D') { type = 'cash'; desc = 'Cash withdrawal' + (d ? ' - ' + d.slice(0, 60) : ''); }
+      else if (/TRANSFER|REMITTANCE|IPI|IPP/.test(kind)) { type = 'transfer'; desc = kind + (d ? ' - ' + d.slice(0, 80) : ''); }
       else if (/CHEQUE BOOK|VALUE ADDED TAX|CHARGE/.test(kind)) { type = 'fee'; desc = kind.replace(/ FOR$/, ''); }
+      else if (dir === 'D') desc = kind + (d ? ' - ' + d.slice(0, 80) : '');
       txns.push({ date, postDate: date, desc, amount, dir, type, balance: bal, target, raw: kind });
     }
     const closing = prev;
