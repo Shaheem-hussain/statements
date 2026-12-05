@@ -110,8 +110,7 @@
     const from = dMonY(per[1], per[2], per[3]);
     let to = dMonY(per[4], per[5], per[6]);
     const hm = L.map((l) => l.match(new RegExp('^([\\d,]+(?:\\.\\d{2})?) ' + AMT + ' (\\d{2}/\\d{2}/\\d{4}) (\\d{2}/\\d{2}/\\d{4}) ' + AMT + '$'))).find(Boolean);
-    const sm = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '( CR)?$'))).find(Boolean);
-    if (!lim[0] || !lim[1] || !am) throw new Error('SBI summary layout not recognised');
+    const sm = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '$'))).find(Boolean);
     const summary = {
       limit: num(hm[1]), available: num(hm[2]), stmtDate: dmy(hm[3]), dueDate: dmy(hm[4]), minDue: num(hm[5]),
       prevDue: num(sm[1]), purchases: num(sm[2]), interest: num(sm[3]), payments: num(sm[4]), totalDue: num(sm[5]), balance: num(sm[6]),
