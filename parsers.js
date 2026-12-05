@@ -325,6 +325,13 @@
     out.cardName = meta.name; out.ccy = meta.ccy;
     out.id = out.cardKey + '_' + (out.period.to || out.summary.stmtDate);
     out.ok = out.checks.every((c) => c.ok);
+    if (!out.ok) { // keep what the parser saw so the issue can be reported
+      const flat = out.txns.map((t) => ({ d: t.desc || '', a: t.amount.toFixed(2) }));
+      out.debug = {
+        lines: L.slice(),
+        unread: L.filter((l) => /\d{2}[\/-][A-Za-z0-9]{2,3}[\/-]\d{2,4}/.test(l) && /[\d,]+\.\d{2}/.test(l) && !flat.some((t) => l.replace(/,/g, '').includes(t.a) && l.includes(t.d))),
+      };
+    }
     const seen = {};
     out.txns.forEach((t) => {
       t.ccy = meta.ccy; t.cardKey = out.cardKey;

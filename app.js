@@ -313,6 +313,21 @@
     return h('div', { class: 'stack' }, top, h('div', { class: 'grid2' }, list));
   }
 
+  // Builds a text report of a failed reconciliation; long digit runs are masked.
+  function issueReport(s) {
+    const mask = (t) => String(t).replace(/\d{9,}/g, (m) => m.slice(0, 2) + '*'.repeat(m.length - 6) + m.slice(-4)).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]');
+    const d = s.debug || { lines: [], unread: [] };
+    const out = ['STATEMENT ISSUE REPORT', 'Card: ' + s.cardName + ' (' + s.cardKey + ')', 'Period: ' + s.period.from + ' to ' + s.period.to, 'Generated: ' + genDate(s), '',
+      'CHECKS'].concat(s.checks.map((c) => (c.ok ? 'OK   ' : 'FAIL ') + c.name + ' | statement says ' + c.expected + ' | rows add to ' + c.got),
+      ['', 'SUMMARY', JSON.stringify(s.summary), '', 'ROWS READ (' + s.txns.length + ')'], s.txns.map((t) => [t.date, t.dir, t.amount, t.desc].join(' | ')),
+      ['', 'LINES WITH A DATE AND AMOUNT THAT WERE NOT MATCHED TO A ROW (' + d.unread.length + ')'], d.unread, ['', 'FULL EXTRACTED TEXT (' + d.lines.length + ' lines)'], d.lines);
+    return mask(out.flat().join('\n'));
+  }
+  function downloadIssue(s) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([issueReport(s)], { type: 'text/plain' }));
+    a.download = 'issue-' + s.id + '.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
   const genDate = (s) => (s.summary && s.summary.stmtDate) || s.period.to; // statement generation date
   function vCards(D) {
     if (!S.statements.length) return emptyState();
@@ -322,6 +337,7 @@
       return card(h('div', { class: 'li-main' }, cardDot(k), h('h3', null, P.CARDS[k].name), h('span', { class: 'sub' }, P.CARDS[k].ccy)),
         sts.map((s) => h('details', { class: 'stm' }, h('summary', null, h('span', null, (s.period.from ? dfmt(s.period.from) + ' – ' : 'to ') + dfmt(s.period.to, true), h('span', { class: 'sub' }, ' · Generated ' + dfmt(genDate(s), true))), h('span', { class: 'pill ' + (s.ok ? 'good' : 'bad') }, s.ok ? '✓ Reconciled' : '! Check')),
           h('div', { class: 'checks' }, s.checks.map((c) => h('div', { class: 'ck ' + (c.ok ? 'ok' : 'no') }, h('span', null, (c.ok ? '✓ ' : '✗ ') + c.name), h('span', { class: 'sub' }, c.expected + ' vs ' + c.got))), h('div', { class: 'sub' }, s.txns.length + ' rows read'),
+            !s.ok ? (s.debug ? btn('Download issue report', () => downloadIssue(s)) : h('div', { class: 'sub' }, 'Rescan from Gmail or re-upload this PDF to enable the issue report.')) : null,
             btn('Remove this statement', () => { S.statements = S.statements.filter((x) => x.id !== s.id); remove('st_' + s.id); render(); }, 'link danger')))));
     });
     let bank = null;
@@ -369,7 +385,7 @@
       const pw = u.needPw ? h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); const v = e.target.elements.pw.value; if (v) processFile(null, u.buf, v, u); } }, h('input', { name: 'pw', type: 'password', placeholder: 'Password', autocomplete: 'off' }), h('button', { class: 'btn primary', type: 'submit' }, 'Unlock')) : null;
       return card(h('div', { class: 'row between' }, h('div', null, h('div', { class: 'strong' }, u.name), st ? h('div', { class: 'sub' }, st.cardName + ' · ' + (st.period.from ? dfmt(st.period.from) + ' – ' : '') + dfmt(st.period.to, true) + ' · Generated ' + dfmt(genDate(st), true) + ' · ' + st.txns.length + ' rows') : h('div', { class: 'sub' }, u.state === 'work' ? 'Unlocking and reading' : u.msg)),
         h('span', { class: 'pill ' + (u.state === 'ok' ? 'good' : u.state === 'warn' ? 'warn' : u.state === 'error' ? 'bad' : 'mute') }, u.state === 'ok' ? '✓ Reconciled' : u.state === 'warn' ? '! Needs review' : u.state === 'error' ? '! Not read' : '…')),
-        st && !st.ok ? h('div', { class: 'checks' }, st.checks.filter((c) => !c.ok).map((c) => h('div', { class: 'ck no' }, '✗ ' + c.name + ': statement says ' + c.expected + ', rows add to ' + c.got))) : null, pw);
+        st && !st.ok ? h('div', { class: 'checks' }, st.checks.filter((c) => !c.ok).map((c) => h('div', { class: 'ck no' }, '✗ ' + c.name + ': statement says ' + c.expected + ', rows add to ' + c.got)), btn('Download issue report', () => downloadIssue(st))) : null, pw);
     });
     const field = (label, name, ph, val, hint) => h('label', { class: 'fld' }, h('span', null, label), h('input', { name, placeholder: ph, value: val || '', autocomplete: 'off' }), hint ? h('span', { class: 'sub' }, hint) : null);
     const form = h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); const f = e.target.elements; saveProfile({ first: f.first.value.trim(), dob: f.dob.value.trim(), mobile: f.mobile.value.trim(), sbi: f.sbi.value.trim() }).then(() => render()); render(); } },
