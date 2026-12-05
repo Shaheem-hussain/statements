@@ -17,9 +17,10 @@
     (p.parts || []).forEach((c) => pdfParts(c, out));
     return out;
   }
+  const SKIP = /payit/i; // wallet statements are not tracked
   // Calls onFile({name,key,buf,from,date}) for each PDF attachment not listed in seen.
   async function fetchPdfs(tok, opts) {
-    const q = 'has:attachment filename:pdf statement newer_than:' + opts.days + 'd';
+    const q = 'has:attachment filename:pdf (statement OR estatement OR e-statement OR bill OR card OR amex OR "american express" OR sbi OR noon OR lulu OR emirates OR enbd OR dubai) newer_than:' + opts.days + 'd';
     let ids = [], page = '';
     do {
       const r = await api('/messages?maxResults=50&q=' + encodeURIComponent(q) + (page ? '&pageToken=' + page : ''), tok);
@@ -30,6 +31,7 @@
       const m = await api('/messages/' + id + '?format=full', tok);
       const from = ((m.payload.headers || []).find((x) => x.name.toLowerCase() === 'from') || {}).value || '';
       for (const p of pdfParts(m.payload, [])) {
+        if (SKIP.test(p.filename) || SKIP.test(from)) continue;
         const key = id + ':' + p.filename + ':' + (p.body.size || 0);
         if (opts.seen[key]) continue;
         const d = p.body.data ? p.body.data : (await api('/messages/' + id + '/attachments/' + p.body.attachmentId, tok)).data;
