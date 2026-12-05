@@ -216,11 +216,17 @@
     const summary = { prevBalance: num(b[1]), credits: num(b[2]), debits: num(b[3]), balance: num(b[4]), totalDue: num(b[4]), limit: num(lim[1]), minDue: num(lim[2]), dueDate: dmy(lim[3]), stmtDate: stmt ? dmy(stmt[1]) : dmy(per[2]) };
     summary.available = r2(summary.limit - summary.balance);
     const txns = [], warnings = [];
-    const re = new RegExp('^(\\d{2})-([A-Za-z]{3})-(\\d{4}) (\\d{2})-([A-Za-z]{3})-(\\d{4}) (.+?) ' + AMT + '( CR)?$');
+    const re = new RegExp('^(\\d{2})-([A-Za-z]{3})-(\\d{4}) (\\d{2})-([A-Za-z]{3})-(\\d{4})(?: (.+?))? ' + AMT + '( CR)?$');
     for (let i = 0; i < L.length; i++) {
       const m = L[i].match(re);
       if (!m) continue;
       let desc = m[7];
+      if (!desc) { // merchant is printed on the next line
+        const nx = (L[i + 1] || '').trim();
+        desc = /^\d{2}-[A-Za-z]{3}-\d{4}|^Total |^\d{10,}$/.test(nx) ? 'AMEX purchase' : nx;
+        const half = desc.length / 2 - 0.5;
+        if (desc.length % 2 === 1 && desc.slice(0, half) === desc.slice(half + 1)) desc = desc.slice(0, half); // "X X" -> "X"
+      }
       const fx = desc.match(/^(.*?) ([\d,]+\.\d{2}) ([A-Z]{3})$/);
       const t = { date: dMonY(m[1], m[2], m[3]), postDate: dMonY(m[4], m[5], m[6]), desc, amount: num(m[8]), dir: m[9] ? 'C' : 'D', type: /PAYMENT RECEIVED/i.test(desc) ? 'payment' : /FEE|CHARGE|INTEREST/i.test(desc) ? 'fee' : 'purchase' };
       if (fx) { t.desc = fx[1]; t.fx = { amount: num(fx[2]), ccy: fx[3] }; }
