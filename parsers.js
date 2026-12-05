@@ -110,7 +110,8 @@
     const from = dMonY(per[1], per[2], per[3]);
     let to = dMonY(per[4], per[5], per[6]);
     const hm = L.map((l) => l.match(new RegExp('^([\\d,]+(?:\\.\\d{2})?) ' + AMT + ' (\\d{2}/\\d{2}/\\d{4}) (\\d{2}/\\d{2}/\\d{4}) ' + AMT + '$'))).find(Boolean);
-    const sm = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '$'))).find(Boolean);
+    const sm = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '( CR)?$'))).find(Boolean);
+    if (!lim[0] || !lim[1] || !am) throw new Error('SBI summary layout not recognised');
     const summary = {
       limit: num(hm[1]), available: num(hm[2]), stmtDate: dmy(hm[3]), dueDate: dmy(hm[4]), minDue: num(hm[5]),
       prevDue: num(sm[1]), purchases: num(sm[2]), interest: num(sm[3]), payments: num(sm[4]), totalDue: num(sm[5]), balance: num(sm[6]),
@@ -261,12 +262,13 @@
     const ti = L.findIndex((l) => /Total Amount Due/.test(l));
     const totalDue = num(L.slice(ti, ti + 4).find((l) => /^[\d,]+\.\d{2}$/.test(l)));
     const minDue = num((txt.match(/CKYC No\. : \d+ ([\d,]+\.\d{2})/) || [])[1]);
-    const lim = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' (\\d{2} [A-Za-z]{3} \\d{4})$'))).filter(Boolean);
-    const dm = (s) => { const p = s.split(' '); return dMonY(p[0], p[1], p[2]); };
-    const am = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '$'))).find(Boolean);
+    const lim = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' (\\d{2} [A-Za-z]{3} \\d{4}|NO PAYMENT REQUIRED)$'))).filter(Boolean);
+    const dm = (s) => { if (/NO PAYMENT/.test(s)) return null; const p = s.split(' '); return dMonY(p[0], p[1], p[2]); };
+    const am = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '( CR)?$'))).find(Boolean);
+    if (!lim[0] || !lim[1] || !am) throw new Error('SBI summary layout not recognised');
     const summary = {
       limit: num(lim[0][1]), cashLimit: num(lim[0][2]), stmtDate: dm(lim[0][3]), available: num(lim[1][1]), dueDate: dm(lim[1][3]),
-      totalDue, minDue, prevBalance: num(am[1]), credits: num(am[2]), purchases: num(am[3]), fees: num(am[4]), balance: num(am[5]),
+      totalDue, minDue, prevBalance: num(am[1]), credits: num(am[2]), purchases: num(am[3]), fees: num(am[4]), balance: am[6] ? -num(am[5]) : num(am[5]),
     };
     const txns = [];
     const re = new RegExp('^(\\d{2}) ([A-Za-z]{3}) (\\d{2}) (.+?) ' + AMT + ' ([DCM])$'); // M = monthly instalment (EMI)
