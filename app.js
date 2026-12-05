@@ -313,13 +313,14 @@
     return h('div', { class: 'stack' }, top, h('div', { class: 'grid2' }, list));
   }
 
+  const genDate = (s) => (s.summary && s.summary.stmtDate) || s.period.to; // statement generation date
   function vCards(D) {
     if (!S.statements.length) return emptyState();
     const keys = Array.from(new Set(S.statements.map((s) => s.cardKey)));
     const blocks = keys.map((k) => {
       const sts = S.statements.filter((s) => s.cardKey === k).sort((a, b) => (a.period.to < b.period.to ? 1 : -1));
       return card(h('div', { class: 'li-main' }, cardDot(k), h('h3', null, P.CARDS[k].name), h('span', { class: 'sub' }, P.CARDS[k].ccy)),
-        sts.map((s) => h('details', { class: 'stm' }, h('summary', null, h('span', null, (s.period.from ? dfmt(s.period.from) + ' – ' : 'to ') + dfmt(s.period.to, true)), h('span', { class: 'pill ' + (s.ok ? 'good' : 'bad') }, s.ok ? '✓ Reconciled' : '! Check')),
+        sts.map((s) => h('details', { class: 'stm' }, h('summary', null, h('span', null, (s.period.from ? dfmt(s.period.from) + ' – ' : 'to ') + dfmt(s.period.to, true), h('span', { class: 'sub' }, ' · Generated ' + dfmt(genDate(s), true))), h('span', { class: 'pill ' + (s.ok ? 'good' : 'bad') }, s.ok ? '✓ Reconciled' : '! Check')),
           h('div', { class: 'checks' }, s.checks.map((c) => h('div', { class: 'ck ' + (c.ok ? 'ok' : 'no') }, h('span', null, (c.ok ? '✓ ' : '✗ ') + c.name), h('span', { class: 'sub' }, c.expected + ' vs ' + c.got))), h('div', { class: 'sub' }, s.txns.length + ' rows read'),
             btn('Remove this statement', () => { S.statements = S.statements.filter((x) => x.id !== s.id); remove('st_' + s.id); render(); }, 'link danger')))));
     });
@@ -366,7 +367,7 @@
     const results = S.uploads.map((u) => {
       const st = u.stmt;
       const pw = u.needPw ? h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); const v = e.target.elements.pw.value; if (v) processFile(null, u.buf, v, u); } }, h('input', { name: 'pw', type: 'password', placeholder: 'Password', autocomplete: 'off' }), h('button', { class: 'btn primary', type: 'submit' }, 'Unlock')) : null;
-      return card(h('div', { class: 'row between' }, h('div', null, h('div', { class: 'strong' }, u.name), st ? h('div', { class: 'sub' }, st.cardName + ' · ' + (st.period.from ? dfmt(st.period.from) + ' – ' : '') + dfmt(st.period.to, true) + ' · ' + st.txns.length + ' rows') : h('div', { class: 'sub' }, u.state === 'work' ? 'Unlocking and reading' : u.msg)),
+      return card(h('div', { class: 'row between' }, h('div', null, h('div', { class: 'strong' }, u.name), st ? h('div', { class: 'sub' }, st.cardName + ' · ' + (st.period.from ? dfmt(st.period.from) + ' – ' : '') + dfmt(st.period.to, true) + ' · Generated ' + dfmt(genDate(st), true) + ' · ' + st.txns.length + ' rows') : h('div', { class: 'sub' }, u.state === 'work' ? 'Unlocking and reading' : u.msg)),
         h('span', { class: 'pill ' + (u.state === 'ok' ? 'good' : u.state === 'warn' ? 'warn' : u.state === 'error' ? 'bad' : 'mute') }, u.state === 'ok' ? '✓ Reconciled' : u.state === 'warn' ? '! Needs review' : u.state === 'error' ? '! Not read' : '…')),
         st && !st.ok ? h('div', { class: 'checks' }, st.checks.filter((c) => !c.ok).map((c) => h('div', { class: 'ck no' }, '✗ ' + c.name + ': statement says ' + c.expected + ', rows add to ' + c.got))) : null, pw);
     });
