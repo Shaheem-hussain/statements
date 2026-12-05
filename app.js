@@ -293,6 +293,16 @@
       sel(['All'].concat(cats), S.cat, (v) => { S.cat = v; S.limit = 40; render(); }, 'Category'),
       cardKeys && cardKeys.length === 1 ? null : h('select', { 'aria-label': 'Card', onchange: (e) => { S.card = e.target.value; S.limit = 40; render(); } }, [h('option', { value: 'All' }, 'All cards')].concat(cardsIn.map((k) => h('option', { value: k, selected: S.card === k }, P.CARDS[k].name)))),
       h('input', { type: 'search', placeholder: 'Search merchants', value: S.q, 'aria-label': 'Search', oninput: (e) => { S.q = e.target.value; S.limit = 40; clearTimeout(S._t); S._t = setTimeout(() => { render(); const i = document.querySelector('input[type=search]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } }));
+    let flow = null; // ENBD account money in and out for the chosen month or dates (all of it, including card payments)
+    if (!cardKeys) {
+      const seenIds = {}, bt = [];
+      S.statements.filter((x) => x.cardKey === 'enbd_account').forEach((x) => x.txns.forEach((t) => { if (!seenIds[t.id]) { seenIds[t.id] = 1; bt.push(t); } }));
+      const inP = bt.filter((t) => (!S.month || t.date.slice(0, 7) === S.month) && (!S.from || t.date >= S.from) && (!S.to || t.date <= S.to));
+      if (inP.length) {
+        const mi = r2(inP.filter((t) => t.dir === 'C').reduce((a, t) => a + t.amount, 0)), mo = r2(inP.filter((t) => t.dir === 'D').reduce((a, t) => a + t.amount, 0)), cp = r2(inP.filter((t) => t.dir === 'D' && t.type === 'card_payment').reduce((a, t) => a + t.amount, 0));
+        flow = card(h('h2', null, 'Account money in and out'), h('div', { class: 'grid3' }, stat('Money in', amt(mi, 'AED')), stat('Money out', amt(-mo, 'AED'), cp ? 'incl. ' + money(cp, 'AED') + ' card payments' : null), stat('Net', amt(r2(mi - mo), 'AED'))), h('div', { class: 'sub' }, 'ENBD account only, every credit and debit in the period.'));
+      }
+    }
     const SORTS = ['Newest first', 'Oldest first', 'Largest first', 'Smallest first'], sv = (r) => (r.dir === 'D' ? r.amount : -r.amount);
     const cmp = { 'Newest first': (x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0), 'Oldest first': (x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0), 'Largest first': (x, y) => sv(y) - sv(x), 'Smallest first': (x, y) => sv(x) - sv(y) }[S.sort || SORTS[0]];
     const sorted = f.slice().sort(cmp);
@@ -303,6 +313,7 @@
       h('div', { class: 'td num' }, amt(r.dir === 'D' ? r.amount : -r.amount, ccy)))));
     return h('div', { class: 'stack' },
       card(chips, range, filters, h('div', { class: 'row between mt' }, h('div', null, h('div', { class: 'k' }, (hasRange ? (S.from ? dfmt(S.from, true) : 'Start') + ' to ' + (S.to ? dfmt(S.to, true) : 'today') : S.month ? mlabel(S.month) : 'All months') + (S.cat !== 'All' ? ' · ' + S.cat : '')), h('div', { class: 'big' }, amt(total, ccy))), h('div', { class: 'k' }, f.length + ' transactions'))),
+      flow,
       hasRange && ct.length ? card(h('div', { class: 'k' }, 'Most spent on'), h('div', { class: 'big' }, ct[0].cat), h('div', { class: 'sub' }, money(ct[0].v, ccy) + ' of ' + money(total, ccy) + ' (' + Math.round((ct[0].v / Math.max(total, 1)) * 100) + '%)' + (top.length ? ' · biggest merchant ' + top[0].label + ', ' + money(top[0].v, ccy) : ''))) : null,
       ct.length ? card(h('div', { class: 'row between' }, h('h2', null, 'By category'), S.cat !== 'All' ? btn('Show all categories', () => { S.cat = 'All'; render(); }, 'link') : h('span', { class: 'sub' }, 'Tap a category to see its transactions')), hbars(ct.map((c) => ({ label: c.cat, v: c.v })), ccy, ct.reduce((a, c) => a + c.v, 0), pickCat, S.cat)) : null,
       top.length ? card(h('h2', null, S.cat !== 'All' ? 'Top in ' + S.cat : 'Top merchants and people'), hbars(top, ccy, 0, (label) => { S.q = S.q === label ? '' : label; S.limit = 40; render(); toTxns(); }, S.q), h('div', { class: 'sub' }, 'Tap a name to list its transactions.')) : null,
