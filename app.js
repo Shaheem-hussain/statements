@@ -421,22 +421,23 @@
     const last = S.settings.lastSync || 0;
     if (Auth.configured() && Date.now() - last > 20 * 3600 * 1000) syncGmail(true);
   }
-  async function syncGmail(auto) {
+  async function syncGmail(auto, full) {
     if (S.sync && S.sync.state === 'work') return;
     S.sync = { state: 'work', msg: 'Connecting to Gmail' }; render();
-    const c = { added: 0, locked: 0, skipped: 0 };
+    const c = { added: 0, locked: 0, skipped: 0, found: 0, why: [] };
     try {
       const tok = await (auto ? Auth.silent() : Auth.token());
       S.sync.msg = 'Looking for statements'; render();
-      const last = S.settings.lastSync, days = last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
-      await Gm.fetchPdfs(tok, { days, seen: S.seen, onFile: async (f) => {
+      const last = S.settings.lastSync, days = full ? 365 : last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
+      const r = await Gm.fetchPdfs(tok, { days, seen: full ? {} : S.seen, onFile: async (f) => {
         S.sync.msg = 'Reading ' + f.name; render();
         try { const st = P.parseStatement(await openPdf(f.buf)); await addStatement(st); S.seen[f.key] = 1; c.added++; }
         catch (e) {
           if (e && e.name === 'PasswordException') { c.locked++; S.uploads.unshift({ name: f.name, state: 'error', needPw: true, buf: f.buf, msg: 'The saved password rules did not open this file. Enter its password below.' }); }
-          else { S.seen[f.key] = 1; c.skipped++; }
+          else { S.seen[f.key] = 1; c.skipped++; c.why.push(f.name + ': ' + ((e && e.message) || 'unreadable')); }
         }
       } });
+      c.found = r.files; c.emails = r.messages;
       S.settings.lastSync = Date.now();
       await save('settings', S.settings); await save('seen', { map: S.seen });
       S.sync = { state: 'done', c };
@@ -478,7 +479,8 @@
     bits.push(c.added ? 'Added ' + c.added + ' statement' + (c.added > 1 ? 's' : '') : 'No new statements');
     if (c.locked) bits.push(c.locked + ' need a password (see Upload)');
     if (c.skipped) bits.push(c.skipped + ' other PDF' + (c.skipped > 1 ? 's' : '') + ' skipped');
-    return h('div', { class: 'banner info', role: 'status' }, bits.join(' · '));
+    bits.push(c.emails + ' email' + (c.emails === 1 ? '' : 's') + ' matched');
+    return h('div', { class: 'banner info', role: 'status' }, bits.join(' · '), c.why && c.why.length ? h('ul', { class: 'sub' }, c.why.slice(0, 10).map((w) => h('li', null, w))) : null);
   }
   function securityCard() {
     const form = h('form', { class: 'row', onsubmit: async (e) => { e.preventDefault(); const v = e.target.elements.pin.value; if (/^\d{4,6}$/.test(v)) { await setPin(v); e.target.reset(); render(); } } },
@@ -489,7 +491,7 @@
       h('p', { class: 'sub' }, 'Signed in as ' + (S.session ? S.session.email : '')),
       S.sync && S.sync.state === 'done' || S.settings.lastSync ? h('p', { class: 'sub' }, 'Last fetched from Gmail: ' + new Date(S.settings.lastSync || Date.now()).toLocaleString()) : null,
       form,
-      h('div', null, btn('Sign out', signOut, 'link danger')));
+      h('div', { class: 'row' }, btn('Rescan last 12 months', () => syncGmail(false, true), 'btn'), btn('Sign out', signOut, 'link danger')));
   }
 
   /* ---------- shell ---------- */
