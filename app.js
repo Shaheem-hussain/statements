@@ -272,12 +272,13 @@
     const months = Array.from(new Set(rows.map((r) => r.month))).sort();
     const cats = Array.from(new Set(rows.map((r) => r.category))).sort();
     const cardsIn = Array.from(new Set(rows.map((r) => r.cardKey)));
-    const f = rows.filter((r) => (!S.month || r.month === S.month) && (!S.from || r.date >= S.from) && (!S.to || r.date <= S.to) && (S.cat === 'All' || r.category === S.cat) && (S.card === 'All' || r.cardKey === S.card) && (!S.q || (r.merchant + ' ' + r.desc).toUpperCase().includes(S.q.toUpperCase())));
+    const f = rows.filter((r) => (!S.month || r.month === S.month) && (!S.from || r.date >= S.from) && (!S.to || r.date <= S.to) && (S.cat === 'All' || r.category === S.cat) && (S.card === 'All' || r.cardKey === S.card) && (!S.q || (r.merchant + ' ' + r.desc + ' ' + whoName(r)).toUpperCase().includes(S.q.toUpperCase())));
     const total = r2(f.reduce((a, r) => a + (r.dir === 'D' ? r.amount : -r.amount), 0));
-    const ct = catTotals(rows.filter((r) => (!S.month || r.month === S.month) && (!S.from || r.date >= S.from) && (!S.to || r.date <= S.to) && (S.card === 'All' || r.cardKey === S.card) && (!S.q || (r.merchant + ' ' + r.desc).toUpperCase().includes(S.q.toUpperCase())))); // all categories in the chosen period, so the chart stays usable while one is selected
+    const ct = catTotals(rows.filter((r) => (!S.month || r.month === S.month) && (!S.from || r.date >= S.from) && (!S.to || r.date <= S.to) && (S.card === 'All' || r.cardKey === S.card) && (!S.q || (r.merchant + ' ' + r.desc + ' ' + whoName(r)).toUpperCase().includes(S.q.toUpperCase())))); // all categories in the chosen period, so the chart stays usable while one is selected
     const pickCat = (cat) => { S.cat = S.cat === cat ? 'All' : cat; S.limit = 40; render(); if (S.cat !== 'All') toTxns(); };
-    const merch = {}; f.forEach((r) => { merch[r.merchant] = (merch[r.merchant] || 0) + (r.dir === 'D' ? r.amount : -r.amount); });
-    const top = Object.keys(merch).map((m) => ({ label: m, v: r2(merch[m]) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v).slice(0, 8);
+    const gk = (r) => (r.cardKey === 'enbd_account' && (r.type === 'transfer' || r.type === 'income') && whoName(r)) || r.merchant;
+    const merch = {}; f.forEach((r) => { merch[gk(r)] = (merch[gk(r)] || 0) + (r.dir === 'D' ? r.amount : -r.amount); });
+    const top = Object.keys(merch).map((m) => ({ label: m, v: r2(merch[m]) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v).slice(0, 15);
     const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Month' }, [h('button', { class: 'chip' + (!S.month ? ' on' : ''), onclick: () => { S.month = null; S.from = ''; S.to = ''; render(); } }, 'All')].concat(months.map((m) => h('button', { class: 'chip' + (S.month === m ? ' on' : ''), onclick: () => { S.month = m; S.from = ''; S.to = ''; render(); } }, mlabel(m, true) + ' ' + m.slice(2, 4)))));
     const hasRange = !!(S.from || S.to);
     const setRange = (k, v) => { S[k] = v; S.month = null; S.limit = 40; render(); };
@@ -285,13 +286,18 @@
       h('label', { class: 'fld' }, h('span', { class: 'k' }, 'From'), h('input', { type: 'date', value: S.from, max: S.to || undefined, 'aria-label': 'From date', onchange: (e) => setRange('from', e.target.value) })),
       h('label', { class: 'fld' }, h('span', { class: 'k' }, 'To'), h('input', { type: 'date', value: S.to, min: S.from || undefined, 'aria-label': 'To date', onchange: (e) => setRange('to', e.target.value) })),
       hasRange ? btn('Clear dates', () => { S.from = ''; S.to = ''; render(); }, 'link') : null);
+    const SORTS_ = ['Newest first', 'Oldest first', 'Largest first', 'Smallest first'];
     const sel = (opts, val, fn, label) => h('select', { 'aria-label': label, onchange: (e) => fn(e.target.value) }, opts.map((o) => h('option', { value: o, selected: o === val }, o)));
     const filters = h('div', { class: 'filters' },
+      sel(SORTS_, S.sort || SORTS_[0], (v) => { S.sort = v; S.limit = 40; render(); }, 'Sort'),
       sel(['All'].concat(cats), S.cat, (v) => { S.cat = v; S.limit = 40; render(); }, 'Category'),
       cardKeys && cardKeys.length === 1 ? null : h('select', { 'aria-label': 'Card', onchange: (e) => { S.card = e.target.value; S.limit = 40; render(); } }, [h('option', { value: 'All' }, 'All cards')].concat(cardsIn.map((k) => h('option', { value: k, selected: S.card === k }, P.CARDS[k].name)))),
       h('input', { type: 'search', placeholder: 'Search merchants', value: S.q, 'aria-label': 'Search', oninput: (e) => { S.q = e.target.value; S.limit = 40; clearTimeout(S._t); S._t = setTimeout(() => { render(); const i = document.querySelector('input[type=search]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 250); } }));
-    const table = h('div', { class: 'tbl', role: 'table' }, f.slice(0, S.limit).map((r) => h('div', { class: 'tr', role: 'row' },
-      h('div', { class: 'td date' }, dfmt(r.date)),
+    const SORTS = ['Newest first', 'Oldest first', 'Largest first', 'Smallest first'], sv = (r) => (r.dir === 'D' ? r.amount : -r.amount);
+    const cmp = { 'Newest first': (x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0), 'Oldest first': (x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0), 'Largest first': (x, y) => sv(y) - sv(x), 'Smallest first': (x, y) => sv(x) - sv(y) }[S.sort || SORTS[0]];
+    const sorted = f.slice().sort(cmp);
+    const table = h('div', { class: 'tbl', role: 'table' }, sorted.slice(0, S.limit).map((r) => h('div', { class: 'tr', role: 'row' },
+      h('div', { class: 'td date' }, dfmt(r.date, true)),
       h('div', { class: 'td what' }, h('div', { class: 'strong' }, r.merchant || r.desc), h('div', { class: 'sub' }, P.CARDS[r.cardKey].name + (r.type === 'installment' ? ' · installment' : '')), whoLine(r)),
       h('div', { class: 'td cat' }, h('select', { 'aria-label': 'Category for ' + r.merchant, onchange: (e) => { S.overrides[(r.merchant || '').toUpperCase()] = e.target.value; save('rules', { map: S.overrides }); render(); } }, A.CATEGORIES.map((c) => h('option', { value: c, selected: c === r.category }, c)))),
       h('div', { class: 'td num' }, amt(r.dir === 'D' ? r.amount : -r.amount, ccy)))));
@@ -299,7 +305,7 @@
       card(chips, range, filters, h('div', { class: 'row between mt' }, h('div', null, h('div', { class: 'k' }, (hasRange ? (S.from ? dfmt(S.from, true) : 'Start') + ' to ' + (S.to ? dfmt(S.to, true) : 'today') : S.month ? mlabel(S.month) : 'All months') + (S.cat !== 'All' ? ' · ' + S.cat : '')), h('div', { class: 'big' }, amt(total, ccy))), h('div', { class: 'k' }, f.length + ' transactions'))),
       hasRange && ct.length ? card(h('div', { class: 'k' }, 'Most spent on'), h('div', { class: 'big' }, ct[0].cat), h('div', { class: 'sub' }, money(ct[0].v, ccy) + ' of ' + money(total, ccy) + ' (' + Math.round((ct[0].v / Math.max(total, 1)) * 100) + '%)' + (top.length ? ' · biggest merchant ' + top[0].label + ', ' + money(top[0].v, ccy) : ''))) : null,
       ct.length ? card(h('div', { class: 'row between' }, h('h2', null, 'By category'), S.cat !== 'All' ? btn('Show all categories', () => { S.cat = 'All'; render(); }, 'link') : h('span', { class: 'sub' }, 'Tap a category to see its transactions')), hbars(ct.map((c) => ({ label: c.cat, v: c.v })), ccy, ct.reduce((a, c) => a + c.v, 0), pickCat, S.cat)) : null,
-      top.length ? card(h('h2', null, 'Top merchants'), hbars(top, ccy, 0)) : null,
+      top.length ? card(h('h2', null, S.cat !== 'All' ? 'Top in ' + S.cat : 'Top merchants and people'), hbars(top, ccy, 0, (label) => { S.q = S.q === label ? '' : label; S.limit = 40; render(); toTxns(); }, S.q), h('div', { class: 'sub' }, 'Tap a name to list its transactions.')) : null,
       card(h('h2', { id: 'txns' }, S.cat !== 'All' ? S.cat + ' transactions' : 'Transactions'), f.length ? table : h('p', { class: 'sub' }, 'Nothing matches these filters.'),
         f.length > S.limit ? btn('Show more', () => { S.limit += 60; render(); }, 'link') : null,
         h('div', { class: 'note' }, 'Changing a category applies to every transaction from that merchant and is remembered.')));
@@ -462,7 +468,7 @@
         h('div', { class: 'tbl' }, rows.map((t) => {
           const note = t.type === 'card_payment' ? 'Card payment' + (linked.has(t.id) ? ' \u00B7 matched to a card statement' : '') : (t.type === 'transfer' && linked.has(t.id) ? 'Matched to a card payment' : t.type);
           return h('div', { class: 'tr' },
-            h('div', { class: 'td date' }, dfmt(t.date)),
+            h('div', { class: 'td date' }, dfmt(t.date, true)),
             h('div', { class: 'td what' }, h('div', { class: 'strong' }, t.desc), h('div', { class: 'sub' }, note), whoLine(t)),
             h('div', { class: 'td num' }, amt(t.dir === 'D' ? -t.amount : t.amount, 'AED', t.dir === 'C' ? 'plus' : '')));
         })));
