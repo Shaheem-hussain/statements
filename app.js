@@ -127,12 +127,13 @@
       item.buf = buf;
       if (!window.pdfjsLib) throw new Error('The PDF reader did not load. Check your connection and reload.');
       const pages = await openPdf(buf, manualPw);
+      item.lines = pages.flat(); // kept so a failed read can be reported
       const st = P.parseStatement(pages);
       item.stmt = st; item.state = st.ok ? 'ok' : 'warn';
       await addStatement(st);
-      delete item.buf;
+      delete item.buf; delete item.lines;
     } catch (e) {
-      item.state = 'error';
+      item.state = 'error'; item.err = (e && e.message) || '';
       item.needPw = e && e.name === 'PasswordException';
       item.msg = item.needPw ? 'The saved password rules did not open this file. Enter its password below.' : (e && e.message) || 'Could not read this file';
     }
@@ -326,6 +327,12 @@
       ['', 'LINES WITH A DATE AND AMOUNT THAT WERE NOT MATCHED TO A ROW (' + d.unread.length + ')'], d.unread, ['', 'FULL EXTRACTED TEXT (' + d.lines.length + ' lines)'], d.lines);
     return mask(out.flat().join('\n'));
   }
+  function downloadFailure(u) { // read failed: save the error and the extracted text (digit runs masked)
+    const mask = (t) => String(t).replace(/\d{9,}/g, (m) => m.slice(0, 2) + '*'.repeat(m.length - 6) + m.slice(-4)).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[email]');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([mask(['STATEMENT READ FAILURE', 'File: ' + u.name, 'Error: ' + u.err, '', 'FULL EXTRACTED TEXT (' + u.lines.length + ' lines)'].concat(u.lines).join('\n'))], { type: 'text/plain' }));
+    a.download = 'read-failure.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
   function downloadIssue(s) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([issueReport(s)], { type: 'text/plain' }));
@@ -467,7 +474,8 @@
       const pw = u.needPw ? h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); const v = e.target.elements.pw.value; if (v) processFile(null, u.buf, v, u); } }, h('input', { name: 'pw', type: 'password', placeholder: 'Password', autocomplete: 'off' }), h('button', { class: 'btn primary', type: 'submit' }, 'Unlock')) : null;
       return card(h('div', { class: 'row between' }, h('div', null, h('div', { class: 'strong' }, u.name), st ? h('div', { class: 'sub' }, st.cardName + ' · ' + (st.period.from ? dfmt(st.period.from) + ' – ' : '') + dfmt(st.period.to, true) + ' · Generated ' + dfmt(genDate(st), true) + ' · ' + st.txns.length + ' rows') : h('div', { class: 'sub' }, u.state === 'work' ? 'Unlocking and reading' : u.msg)),
         h('span', { class: 'pill ' + (u.state === 'ok' ? 'good' : u.state === 'warn' ? 'warn' : u.state === 'error' ? 'bad' : 'mute') }, u.state === 'ok' ? '✓ Reconciled' : u.state === 'warn' ? '! Needs review' : u.state === 'error' ? '! Not read' : '…')),
-        st && !st.ok ? h('div', { class: 'checks' }, st.checks.filter((c) => !c.ok).map((c) => h('div', { class: 'ck no' }, '✗ ' + c.name + ': statement says ' + c.expected + ', rows add to ' + c.got)), btn('Download issue report', () => downloadIssue(st))) : null, pw);
+        st && !st.ok ? h('div', { class: 'checks' }, st.checks.filter((c) => !c.ok).map((c) => h('div', { class: 'ck no' }, '✗ ' + c.name + ': statement says ' + c.expected + ', rows add to ' + c.got)), btn('Download issue report', () => downloadIssue(st))) : null,
+        u.state === 'error' && u.lines ? h('div', { class: 'checks' }, btn('Download read-failure report', () => downloadFailure(u))) : null, pw);
     });
     const field = (label, name, ph, val, hint) => h('label', { class: 'fld' }, h('span', null, label), h('input', { name, placeholder: ph, value: val || '', autocomplete: 'off' }), hint ? h('span', { class: 'sub' }, hint) : null);
     const form = h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); const f = e.target.elements; saveProfile({ first: f.first.value.trim(), dob: f.dob.value.trim(), mobile: f.mobile.value.trim(), sbi: f.sbi.value.trim() }).then(() => render()); render(); } },
