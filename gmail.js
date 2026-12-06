@@ -79,7 +79,7 @@
     for (const x of ids) {
       const m = await api('/messages/' + x.id + '?format=full', tok), files = [];
       (function walk(p) { if (p.filename) files.push(p.filename); (p.parts || []).forEach(walk); })(m.payload);
-      rows.push({ id: x.id, date: +m.internalDate || 0, from: hdr(m, 'from'), subject: hdr(m, 'subject'), files, pdfs: pdfParts(m.payload, []).map((p) => ({ name: p.filename, attId: p.body.attachmentId, data: p.body.data })) });
+      rows.push({ id: x.id, date: +m.internalDate || 0, from: hdr(m, 'from'), subject: hdr(m, 'subject'), files, dibLink: dibLink(m.payload), pdfs: pdfParts(m.payload, []).map((p) => ({ name: p.filename, attId: p.body.attachmentId, data: p.body.data })) });
     }
     return rows;
   }

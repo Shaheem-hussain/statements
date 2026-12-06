@@ -413,6 +413,18 @@
       await processFile({ name: f.name }, buf);
     } catch (e) { S.probe.state = 'error'; S.probe.msg = (e && e.message) || 'Could not read the PDF'; render(); }
   }
+  async function importDibLink(r) { // DIB: the statement sits behind the emailed link, opened by the local helper
+    try {
+      if (!(await dibHelperUp())) throw new Error('The DIB helper is not running. In Terminal, run: node local/dib-service.js');
+      const pw = (candidates(S.profile).find((x) => x.id === 'dib') || {}).pw;
+      if (!pw) throw new Error('Add your mobile number in the profile first (Upload tab).');
+      const res = await fetch(DIB_HELPER + '/dib', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: r.dibLink, password: pw }) });
+      if (!res.ok) { let m = 'The helper could not open the link'; try { m = (await res.json()).error; } catch (x) { /* keep default */ } throw new Error(m); }
+      const buf = await res.arrayBuffer();
+      S.tab = 'upload'; render(); window.scrollTo(0, 0);
+      await processFile({ name: 'DIB statement ' + dt(r.date) + '.pdf' }, buf);
+    } catch (e) { S.probe.state = 'error'; S.probe.msg = (e && e.message) || 'Could not open the DIB link'; render(); }
+  }
   const dt = (ms) => new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
   function probeCard() {
     const p = S.probe; if (!p) return null;
@@ -422,7 +434,8 @@
     else if (!p.rows.length) body = h('p', null, 'Gmail has no email from this sender in that window. The statement was not sent, was deleted, or came from another address or mailbox.');
     else body = h('div', { class: 'tbl' }, p.rows.map((r) => h('div', { class: 'tr' }, h('div', { class: 'td date' }, dt(r.date)),
       h('div', { class: 'td what' }, h('div', { class: 'strong' }, r.subject || '(no subject)'), h('div', { class: 'sub' }, r.from), h('div', { class: 'sub' }, r.files.length ? 'Files: ' + r.files.join(', ') : 'No attachment: probably a link, so add the PDF by hand'),
-      r.pdfs.map((f) => btn('Read ' + f.name + ' now', () => importProbe(r, f), 'link'))))));
+      r.dibLink ? btn('Read the DIB statement from its link', () => importDibLink(r)) : null,
+      r.pdfs.map((f) => btn('Read ' + f.name + (r.dibLink ? ' (attachment, usually not the statement)' : '') + ' now', () => importProbe(r, f), 'link'))))));
     return card(h('div', { class: 'row between' }, h('h2', null, 'Gmail search: ' + p.title), btn('Close', () => { S.probe = null; render(); }, 'link')),
       h('div', { class: 'sub' }, 'Window: ' + p.q), body);
   }
