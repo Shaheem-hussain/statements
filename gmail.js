@@ -22,13 +22,22 @@
   const NOT = '-subject:("transfer advice" OR "booking confirmation" OR "tax invoice")'; // same sender, not statements
   const SKIP = /payit|TTadvice|SwiftMessage/i; // wallet statements are not tracked
   const DIB_LINK = /https:\/\/istatement\.dib\.ae\/DepositoryDirect\/\?ID=[^"'<>\s]+/i;
-  function dibLink(p) { // the "click here" link in a DIB e-statement email
-    if (p.mimeType === 'text/html' && p.body && p.body.data) {
-      const m = new TextDecoder().decode(new Uint8Array(toBuf(p.body.data))).match(DIB_LINK);
-      if (m) return m[0].replace(/&amp;/g, '&');
+  function bodies(p, out) { // decoded text of every html or plain part
+    if (/^text\/(html|plain)$/.test(p.mimeType || '') && p.body && p.body.data) out.push(new TextDecoder().decode(new Uint8Array(toBuf(p.body.data))));
+    (p.parts || []).forEach((c) => bodies(c, out));
+    return out;
+  }
+  function dibLink(p) { // the "click here" link in a DIB e-statement email, also when a tracker wraps it
+    for (const t of bodies(p, [])) {
+      let u = t.replace(/&amp;/g, '&').replace(/=\r?\n/g, '');
+      for (let k = 0; k < 2; k++) { const m = u.match(DIB_LINK); if (m) return m[0].split("&")[0]; try { u = decodeURIComponent(u); } catch (e) { break; } }
     }
-    for (const c of p.parts || []) { const l = dibLink(c); if (l) return l; }
     return null;
+  }
+  function linkHosts(p) { // for the debug search: where the links in an email point
+    const hosts = {};
+    bodies(p, []).forEach((t) => (t.match(/https?:\/\/[^\/"'<>\s]+/gi) || []).forEach((u) => { hosts[u.replace(/^https?:\/\//i, '').toLowerCase()] = 1; }));
+    return Object.keys(hosts).slice(0, 8);
   }
   // Calls onFile({name,key,buf,from,date}) for each PDF attachment not listed in seen.
   async function fetchPdfs(tok, opts) {
@@ -79,7 +88,7 @@
     for (const x of ids) {
       const m = await api('/messages/' + x.id + '?format=full', tok), files = [];
       (function walk(p) { if (p.filename) files.push(p.filename); (p.parts || []).forEach(walk); })(m.payload);
-      rows.push({ id: x.id, date: +m.internalDate || 0, from: hdr(m, 'from'), subject: hdr(m, 'subject'), files, dibLink: dibLink(m.payload), pdfs: pdfParts(m.payload, []).map((p) => ({ name: p.filename, attId: p.body.attachmentId, data: p.body.data })) });
+      rows.push({ id: x.id, date: +m.internalDate || 0, from: hdr(m, 'from'), subject: hdr(m, 'subject'), files, dibLink: dibLink(m.payload), hosts: /dib\.ae/i.test(hdr(m, 'from')) ? linkHosts(m.payload) : [], pdfs: pdfParts(m.payload, []).map((p) => ({ name: p.filename, attId: p.body.attachmentId, data: p.body.data })) });
     }
     return rows;
   }

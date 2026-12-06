@@ -434,6 +434,7 @@
     else if (!p.rows.length) body = h('p', null, 'Gmail has no email from this sender in that window. The statement was not sent, was deleted, or came from another address or mailbox.');
     else body = h('div', { class: 'tbl' }, p.rows.map((r) => h('div', { class: 'tr' }, h('div', { class: 'td date' }, dt(r.date)),
       h('div', { class: 'td what' }, h('div', { class: 'strong' }, r.subject || '(no subject)'), h('div', { class: 'sub' }, r.from), h('div', { class: 'sub' }, r.files.length ? 'Files: ' + r.files.join(', ') : 'No attachment: probably a link, so add the PDF by hand'),
+      /dib\.ae/i.test(r.from) && !r.dibLink ? h('div', { class: 'sub bad' }, 'No DIB statement link found in this email. Links in it point to: ' + (r.hosts && r.hosts.length ? r.hosts.join(', ') : 'nothing')) : null,
       r.dibLink ? btn('Read the DIB statement from its link', () => importDibLink(r)) : null,
       r.pdfs.map((f) => btn('Read ' + f.name + (r.dibLink ? ' (attachment, usually not the statement)' : '') + ' now', () => importProbe(r, f), 'link'))))));
     return card(h('div', { class: 'row between' }, h('h2', null, 'Gmail search: ' + p.title), btn('Close', () => { S.probe = null; render(); }, 'link')),
