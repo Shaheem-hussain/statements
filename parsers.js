@@ -210,7 +210,7 @@
     for (const p of plans) p.remaining = r2(summary.limit - summary.available - summary.totalDue); // derived from the available limit
     const checks = [
       chk('Previous + debits - credits = total due', summary.totalDue, summary.prevBalance + debits - credits),
-      chk('Payments match statement', summary.payments, sum(txns.filter((t) => t.type === 'payment').map((t) => t.amount))),
+      chkAny('Payments match statement', [[summary.payments, sum(txns.filter((t) => t.type === 'payment').map((t) => t.amount))], [summary.payments, sum(txns.filter((t) => t.dir === 'C' && t.type !== 'salam').map((t) => t.amount))]]), // the statement's Payments figure also includes refunds and reversals
     ];
     return { cardKey: 'dib', last4, refs: [last4], period: { from: null, to: summary.stmtDate }, summary, txns, plans, checks };
   }
