@@ -497,7 +497,12 @@
     return h('div', { class: 'stack' }, coverage, probeCard(), bank, h('div', { class: 'grid2' }, blocks));
   }
 
-  function vLog() { return h('div', { class: 'stack' }, logCard() || card(h('h2', null, 'Last fetch log'), h('p', { class: 'sub' }, 'No scan yet. Press a Rescan button first.'))); }
+  function dibHelperCard() {
+    return card(h('h2', null, 'DIB statements (local helper)'),
+      h('p', { class: 'sub' }, 'DIB emails only carry a link to a password page. A small helper on your Mac opens it for the app. In a terminal, from the project folder, run: node local/dib-service.js. Leave it running, then press a Rescan button.'),
+      h('div', { class: 'row' }, btn('Check helper', async () => { S.dibMsg = 'Checking'; render(); S.dibMsg = (await dibHelperUp()) ? 'Helper is running.' : 'Helper not reachable on this device.'; render(); }), S.dibMsg ? h('span', { class: 'sub' }, S.dibMsg) : null));
+  }
+  function vLog() { return h('div', { class: 'stack' }, dibHelperCard(), logCard() || card(h('h2', null, 'Last fetch log'), h('p', { class: 'sub' }, 'No scan yet. Press a Rescan button first.'))); }
 
   function vSBI(D) {
     const sbi = D.latest.sbi;
@@ -583,6 +588,10 @@
     const last = S.settings.lastSync || 0;
     if (Auth.configured() && Date.now() - last > 20 * 3600 * 1000) syncGmail(true);
   }
+  const DIB_HELPER = 'http://127.0.0.1:8787';
+  async function dibHelperUp() { // the optional local helper that opens DIB statement links
+    try { const c = new AbortController(); const t = setTimeout(() => c.abort(), 1500); const r = await fetch(DIB_HELPER + '/health', { signal: c.signal }); clearTimeout(t); return r.ok; } catch (e) { return false; }
+  }
   async function syncGmail(auto, full) { // full = months to rescan, or falsy
     if (S.sync && S.sync.state === 'work') return;
     S.sync = { state: 'work', msg: 'Connecting to Gmail' }; render();
@@ -592,7 +601,19 @@
       const tok = await (auto ? Auth.silent() : Auth.token());
       syncMsg('Looking for statements');
       const last = S.settings.lastSync, days = full ? Math.min(1460, Math.round(full * 30.5)) : last ? Math.min(365, Math.ceil((Date.now() - last) / 864e5) + 10) : 120;
-      const r = await Gm.fetchPdfs(tok, { days, seen: full ? {} : S.seen, onFile: async (f) => {
+      const dibOk = await dibHelperUp();
+      const r = await Gm.fetchPdfs(tok, { days, seen: full ? {} : S.seen, onDibLink: dibOk ? async (f) => {
+        syncMsg('Opening DIB statement link');
+        try {
+          const pw = (candidates(S.profile).find((x) => x.id === 'dib') || {}).pw;
+          if (!pw) return 'skipped: add your mobile number in the profile';
+          const res = await fetch(DIB_HELPER + '/dib', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url: f.url, password: pw }) });
+          if (!res.ok) { let m = 'failed'; try { m = (await res.json()).error; } catch (x) { /* keep default */ } c.skipped++; c.why.push('DIB link: ' + m); return 'NOT READ: ' + m; }
+          const st = P.parseStatement(await openPdf(await res.arrayBuffer())); const had = S.statements.some((x) => x.id === st.id);
+          await addStatement(st); S.seen[f.key] = 1; if (had) c.same++; else c.added++;
+          return (had ? 'replaced ' : 'saved ') + st.id + (st.ok ? '' : ' (needs review)');
+        } catch (e) { c.skipped++; c.why.push('DIB link: ' + ((e && e.message) || 'failed')); return 'NOT READ: ' + ((e && e.message) || 'failed'); }
+      } : null, onFile: async (f) => {
         syncMsg('Reading ' + f.name);
         let pages = null;
         try { pages = await openPdf(f.buf); const st = P.parseStatement(pages); const had = S.statements.some((x) => x.id === st.id); await addStatement(st); S.seen[f.key] = 1; if (had) c.same++; else c.added++; return (had ? 'replaced ' : 'saved ') + st.id + (st.ok ? '' : ' (needs review)'); }

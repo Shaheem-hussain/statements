@@ -21,9 +21,18 @@
   const KEYS = 'from:(statement@emiratesnbd.com OR estatement@emiratesislamic.ae OR e-statement@americanexpress.ae OR statements@sbicard.com OR i.statement@dib.ae)'; // exact statement senders only
   const NOT = '-subject:("transfer advice" OR "booking confirmation" OR "tax invoice")'; // same sender, not statements
   const SKIP = /payit|TTadvice|SwiftMessage/i; // wallet statements are not tracked
+  const DIB_LINK = /https:\/\/istatement\.dib\.ae\/DepositoryDirect\/\?ID=[^"'<>\s]+/i;
+  function dibLink(p) { // the "click here" link in a DIB e-statement email
+    if (p.mimeType === 'text/html' && p.body && p.body.data) {
+      const m = new TextDecoder().decode(new Uint8Array(toBuf(p.body.data))).match(DIB_LINK);
+      if (m) return m[0].replace(/&amp;/g, '&');
+    }
+    for (const c of p.parts || []) { const l = dibLink(c); if (l) return l; }
+    return null;
+  }
   // Calls onFile({name,key,buf,from,date}) for each PDF attachment not listed in seen.
   async function fetchPdfs(tok, opts) {
-    const q = 'has:attachment filename:pdf (' + KEYS + ') ' + NOT + ' newer_than:' + opts.days + 'd';
+    const q = (opts.onDibLink ? '{(has:attachment filename:pdf ' + KEYS + ') from:i.statement@dib.ae}' : 'has:attachment filename:pdf (' + KEYS + ')') + ' ' + NOT + ' newer_than:' + opts.days + 'd';
     let ids = [], page = '';
     do {
       const r = await api('/messages?maxResults=50&q=' + encodeURIComponent(q) + (page ? '&pageToken=' + page : ''), tok);
@@ -35,6 +44,16 @@
       const m = await api('/messages/' + id + '?format=full', tok);
       const from = hdr(m, 'from'), subject = hdr(m, 'subject'), date = +m.internalDate || 0;
       const parts = pdfParts(m.payload, []);
+      if (opts.onDibLink && /i\.statement@dib\.ae/i.test(from)) {
+        const link = dibLink(m.payload);
+        if (link) {
+          const row = { date, from, subject, file: '(DIB statement link)', result: '' }; log.push(row);
+          const key = id + ':dib-link';
+          if (opts.seen[key]) row.result = 'already read';
+          else { n++; row.result = (await opts.onDibLink({ url: link, key, date, from })) || 'read'; }
+          if (!parts.length) continue;
+        }
+      }
       if (!parts.length) log.push({ date, from, subject, file: '(no PDF attached)', result: 'ignored' });
       for (const p of parts) {
         const row = { date, from, subject, file: p.filename, result: '' };
