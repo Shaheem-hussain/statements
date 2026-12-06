@@ -263,11 +263,11 @@
     const minDue = num((txt.match(/CKYC No\. : \d+ ([\d,]+\.\d{2})/) || [])[1]);
     const lim = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' (\\d{2} [A-Za-z]{3} \\d{4}|NO PAYMENT REQUIRED)$'))).filter(Boolean);
     const dm = (s) => { if (/NO PAYMENT/.test(s)) return null; const p = s.split(' '); return dMonY(p[0], p[1], p[2]); };
-    const am = L.map((l) => l.match(new RegExp('^' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + ' ' + AMT + '( CR)?$'))).find(Boolean);
+    const am = L.map((l) => l.match(new RegExp('^' + [1, 2, 3, 4, 5].map(() => AMT + '( CR)?').join(' ') + '$'))).find(Boolean); // a credit balance carries CR, on the previous or the closing figure
     if (!lim[0] || !lim[1] || !am) throw new Error('SBI summary layout not recognised');
     const summary = {
       limit: num(lim[0][1]), cashLimit: num(lim[0][2]), stmtDate: dm(lim[0][3]), available: num(lim[1][1]), dueDate: dm(lim[1][3]),
-      totalDue, minDue, prevBalance: num(am[1]), credits: num(am[2]), purchases: num(am[3]), fees: num(am[4]), balance: am[6] ? -num(am[5]) : num(am[5]),
+      totalDue, minDue, prevBalance: am[2] ? -num(am[1]) : num(am[1]), credits: num(am[3]), purchases: num(am[5]), fees: num(am[7]), balance: am[10] ? -num(am[9]) : num(am[9]),
     };
     const txns = [];
     const re = new RegExp('^(\\d{2}) ([A-Za-z]{3}) (\\d{2}) (.+?) ' + AMT + ' ([DCM])$'); // M = monthly instalment (EMI)
