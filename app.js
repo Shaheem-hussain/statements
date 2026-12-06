@@ -303,7 +303,7 @@
     let flow = null; // ENBD account money in and out for the chosen month or dates (all of it, including card payments)
     if (!cardKeys) {
       const seenIds = {}, bt = [];
-      S.statements.filter((x) => x.cardKey === 'enbd_account').forEach((x) => x.txns.forEach((t) => { if (!seenIds[t.id] && t.type !== 'income') { seenIds[t.id] = 1; bt.push(t); } }));
+      S.statements.filter((x) => x.cardKey === 'enbd_account').forEach((x) => x.txns.forEach((t) => { if (!seenIds[t.id]) { seenIds[t.id] = 1; bt.push(t); } }));
       const inP = bt.filter((t) => (!S.month || t.date.slice(0, 7) === S.month) && (!S.from || t.date >= S.from) && (!S.to || t.date <= S.to));
       const qq = (S.q || '').toUpperCase();
       const flowIn = inP.filter((t) => (S.cat === 'All' || A.categorize({ ...t, cardKey: 'enbd_account' }, S.overrides) === S.cat) && (!qq || (t.desc + ' ' + (t.merchant || '') + ' ' + whoName(t)).toUpperCase().includes(qq)));
@@ -317,7 +317,7 @@
           shown.length ? h('div', { class: 'tbl' }, shown.map((t) => h('div', { class: 'tr', role: 'row' },
             h('div', { class: 'td date' }, dfmt(t.date, true)),
             h('div', { class: 'td what' }, h('div', { class: 'strong' }, t.desc), h('div', { class: 'sub' }, t.type === 'card_payment' ? 'Card payment' : t.type), whoLine({ ...t, cardKey: 'enbd_account' })),
-            h('div', { class: 'td num' }, amt(t.dir === 'D' ? -t.amount : t.amount, 'AED', t.dir === 'C' ? 'plus' : ''))))) : null);
+            h('div', { class: 'td num' }, t.type === 'income' ? h('span', { class: 'amt plus' }, '******') : amt(t.dir === 'D' ? -t.amount : t.amount, 'AED', t.dir === 'C' ? 'plus' : ''))))) : null);
       }
     }
     const SORTS = ['Newest first', 'Oldest first', 'Largest first', 'Smallest first'], sv = (r) => (r.dir === 'D' ? r.amount : -r.amount);

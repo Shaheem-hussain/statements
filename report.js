@@ -50,18 +50,20 @@
 
     // Monthly overview
     const bank = []; const seen = {};
-    statements.filter((s) => s.cardKey === 'enbd_account').forEach((s) => s.txns.forEach((t) => { if (!seen[t.id] && t.type !== 'income' && inWin(t.date)) { seen[t.id] = 1; bank.push(t); } }));
+    statements.filter((s) => s.cardKey === 'enbd_account').forEach((s) => s.txns.forEach((t) => { if (!seen[t.id] && inWin(t.date)) { seen[t.id] = 1; bank.push(t); } }));
     const aed = rows.filter((r) => r.ccy === 'AED'), inr = rows.filter((r) => r.ccy === 'INR');
     const monthRows = ms.map((m) => {
       const sp = r2(aed.filter((r) => r.spend && r.month === m).reduce((a, r) => a + sgn(r), 0));
       const bi = r2(bank.filter((t) => t.date.slice(0, 7) === m && t.dir === 'C').reduce((a, t) => a + t.amount, 0));
       const bo = r2(bank.filter((t) => t.date.slice(0, 7) === m && t.dir === 'D').reduce((a, t) => a + t.amount, 0));
       const cp = r2(bank.filter((t) => t.date.slice(0, 7) === m && t.dir === 'D' && t.type === 'card_payment').reduce((a, t) => a + t.amount, 0));
-      return [ml(m), fm(sp), fm(bi), fm(bo), fm(cp), fm(r2(bi - bo))];
+      const inc = r2(bank.filter((t) => t.date.slice(0, 7) === m && t.type === 'income').reduce((a, t) => a + t.amount, 0));
+      return [ml(m), fm(sp), fm(inc), fm(bi), fm(bo), fm(cp), fm(r2(bi - bo))];
     });
     const sum = (i) => fm(r2(monthRows.reduce((a, r) => a + parseFloat(String(r[i]).replace(/,/g, '')), 0)));
-    monthRows.push(['Total', sum(1), sum(2), sum(3), sum(4), sum(5)]);
-    root.append(sec('Month by month (AED)', 'Spend vs what moved through the ENBD account'), table(['Month', 'Spend', 'Account in', 'Account out', 'of which card payments', 'Account net'], monthRows));
+    monthRows.push(['Total', sum(1), sum(2), sum(3), sum(4), sum(5), sum(6)]);
+    monthRows.forEach((r) => { r[2] = '******'; }); // salary is shown masked; the other columns still include it
+    root.append(sec('Month by month (AED)', 'Spend vs what moved through the ENBD account'), table(['Month', 'Spend', 'Salary in', 'Account in', 'Account out', 'of which card payments', 'Account net'], monthRows));
 
     // Categories
     const cats = {}; aed.filter((r) => r.spend).forEach((r) => { const c = cats[r.category] = cats[r.category] || { v: 0, n: 0, by: {} }; c.v += sgn(r); c.n++; c.by[r.month] = (c.by[r.month] || 0) + sgn(r); });
@@ -90,9 +92,9 @@
 
     // Ledger
     const reason = (r) => (r.spend ? (r.dir === 'C' ? 'Yes (refund, reduces spend)' : 'Yes') : r.type === 'payment' ? 'No: payment received on card' : r.type === 'card_payment' ? 'No: card payment from account' : r.type === 'income' ? 'No: income' : r.type === 'salam' ? 'No: DIB Salam pair' : 'No');
-    const ledgerRow = (r) => [dmy(r.date), r.cardName, (r.desc || '').slice(0, 120) + (who(r) && who(r) !== (r.merchant || r.desc) ? ' [' + (r.dir === 'D' ? 'to ' : 'from ') + who(r) + ']' : ''), (r.dir === 'D' ? '' : '-') + fm(r.amount, r.ccy).replace('-', ''), r.dir === 'D' ? 'Debit' : 'Credit', r.type, r.category, reason(r)];
+    const ledgerRow = (r) => [dmy(r.date), r.cardName, (r.desc || '').slice(0, 120) + (who(r) && who(r) !== (r.merchant || r.desc) ? ' [' + (r.dir === 'D' ? 'to ' : 'from ') + who(r) + ']' : ''), r.type === 'income' ? '******' : (r.dir === 'D' ? '' : '-') + fm(r.amount, r.ccy).replace('-', ''), r.dir === 'D' ? 'Debit' : 'Credit', r.type, r.category, reason(r)];
     const extra = []; // account rows that are matched to a card payment: not in the analytics rows
-    statements.filter((s) => s.cardKey === 'enbd_account').forEach((s) => s.txns.forEach((t) => { if (t.type !== 'income' && inWin(t.date) && !all.some((r) => r.id === t.id)) extra.push({ ...t, cardName: s.cardName, ccy: 'AED', category: 'Card payment', spend: false, month: t.date.slice(0, 7) }); }));
+    statements.filter((s) => s.cardKey === 'enbd_account').forEach((s) => s.txns.forEach((t) => { if (inWin(t.date) && !all.some((r) => r.id === t.id)) extra.push({ ...t, cardName: s.cardName, ccy: 'AED', category: 'Card payment', spend: false, month: t.date.slice(0, 7) }); }));
     const head = ['Date', 'Card / account', 'Description as on the statement', 'Amount', 'Dr/Cr', 'Type', 'App category', 'Counted as spend'];
     const led = (list) => list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).map(ledgerRow);
     root.append(sec('Full transaction ledger, AED', 'every transaction in the period, oldest first'), table(head, led(aed.concat(extra)), 'ledger'));

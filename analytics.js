@@ -105,7 +105,7 @@
       for (const t of s.txns) {
         const isBank = s.cardKey === 'enbd_account';
         if (isBank && internal.has(t.id)) continue;
-        if (t.type === 'salam' || t.type === 'income') continue; // salary is never shown
+        if (t.type === 'salam') continue;
         // account money out counts as spending unless it is a card payment (already in the card's own statement)
         const bankOut = isBank && t.dir === 'D' && (t.type === 'transfer' || t.type === 'cash' || t.type === 'other');
         const spend = (t.type === 'purchase' || t.type === 'fee' || t.type === 'installment' || bankOut);
