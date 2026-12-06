@@ -58,12 +58,17 @@
   /* ---------- persistence (IndexedDB on this device) ---------- */
   const DB = window.PwaStore;
   let chain = Promise.resolve();
+  const Sy = window.PwaSync;
+  let driveTimer = null;
+  function schedDrive() { clearTimeout(driveTimer); driveTimer = setTimeout(() => { if (S.session && !S.locked) syncDrive(true); }, 4000); }
   function save(id, data) {
     const body = JSON.parse(JSON.stringify(data));
+    if (id === 'rules' || id === 'paid' || id === 'names' || id === 'seen') { Sy.noteMap(id, body.map); schedDrive(); }
+    else if (id.slice(0, 3) === 'st_') { Sy.noteStatement(id.slice(3)); schedDrive(); }
     chain = chain.then(() => DB.set(id, body)).catch(() => { S.storeNote = 'Could not save on this device. Changes last until you close the app.'; render(); });
     return chain;
   }
-  function remove(id) { chain = chain.then(() => DB.del(id)).catch(() => {}); return chain; }
+  function remove(id) { if (id.slice(0, 3) === 'st_') { Sy.noteRemoved(id.slice(3)); schedDrive(); } chain = chain.then(() => DB.del(id)).catch(() => {}); return chain; }
   async function initStore() {
     try {
       const docs = await DB.all();
@@ -76,11 +81,13 @@
         else if (d.id === 'settings') S.settings = Object.assign(S.settings, v);
         else if (d.id === 'seen') S.seen = v.map || {};
         else if (d.id === 'synclog') S.syncLog = v;
+        else if (d.id === 'syncmeta') Sy.load(v);
         else if (d.id === 'session') S.session = v;
         else if (d.id === 'pin') S.pin = v;
         else if (d.id.slice(0, 3) === 'st_') S.statements.push(v);
       });
     } catch (e) { S.storeNote = 'Saving is not available here. Data lasts until you close the app.'; }
+    { const m = Sy.meta(); [['rules', S.overrides], ['paid', S.manualPaid], ['names', S.names], ['seen', S.seen]].forEach(([id, v]) => { if (!m.base[id]) m.base[id] = JSON.parse(JSON.stringify(v || {})); }); }
     S.statements.filter((x) => /_null$/.test(x.id)).forEach((x) => remove('st_' + x.id)); // saved by an older version that could not read the layout
     S.statements = S.statements.filter((x) => !/_null$/.test(x.id));
     S.loaded = true;
@@ -296,7 +303,7 @@
     let flow = null; // ENBD account money in and out for the chosen month or dates (all of it, including card payments)
     if (!cardKeys) {
       const seenIds = {}, bt = [];
-      S.statements.filter((x) => x.cardKey === 'enbd_account').forEach((x) => x.txns.forEach((t) => { if (!seenIds[t.id]) { seenIds[t.id] = 1; bt.push(t); } }));
+      S.statements.filter((x) => x.cardKey === 'enbd_account').forEach((x) => x.txns.forEach((t) => { if (!seenIds[t.id] && t.type !== 'income') { seenIds[t.id] = 1; bt.push(t); } }));
       const inP = bt.filter((t) => (!S.month || t.date.slice(0, 7) === S.month) && (!S.from || t.date >= S.from) && (!S.to || t.date <= S.to));
       const qq = (S.q || '').toUpperCase();
       const flowIn = inP.filter((t) => (S.cat === 'All' || A.categorize({ ...t, cardKey: 'enbd_account' }, S.overrides) === S.cat) && (!qq || (t.desc + ' ' + (t.merchant || '') + ' ' + whoName(t)).toUpperCase().includes(qq)));
@@ -524,7 +531,7 @@
       h('p', { class: 'sub' }, 'A clean report of the last months with every transaction and its category, to share with an AI or an adviser. Press Save as PDF, then in the print window choose Save as PDF as the destination. It contains your transactions, names you added and card last digits only: check it before sharing.'),
       h('div', { class: 'row' }, h('label', { class: 'fld' }, h('span', { class: 'k' }, 'Months'), h('select', { 'aria-label': 'Months in the report', onchange: (e) => { S.repN = +e.target.value; render(); } }, [3, 6, 9, 12].map((m) => h('option', { value: m, selected: m === n }, m)))), btn('Save as PDF', () => window.print())))), h('div', { class: 'rptwrap' }, rpt));
   }
-  function vLog() { return h('div', { class: 'stack' }, dibHelperCard(), logCard() || card(h('h2', null, 'Last fetch log'), h('p', { class: 'sub' }, 'No scan yet. Press a Rescan button first.'))); }
+  function vLog() { return h('div', { class: 'stack' }, driveCard(), dibHelperCard(), logCard() || card(h('h2', null, 'Last fetch log'), h('p', { class: 'sub' }, 'No scan yet. Press a Rescan button first.'))); }
 
   function vSBI(D) {
     const sbi = D.latest.sbi;
@@ -599,6 +606,32 @@
     try { await Auth.signIn(); S.pin = null; await remove('pin'); S.locked = false; S.gate = ''; render(); afterUnlock(); }
     catch (e) { S.gate = e.message || 'Sign-in failed.'; render(); }
   }
+  Sy.onMeta = (m) => { chain = chain.then(() => DB.set('syncmeta', JSON.parse(JSON.stringify(m)))).catch(() => {}); };
+  const SYNC_IO = {
+    maps: () => ({ rules: S.overrides, paid: S.manualPaid, names: S.names, seen: S.seen }),
+    setMap: (id, o) => { const f = { rules: 'overrides', paid: 'manualPaid', names: 'names', seen: 'seen' }[id]; S[f] = o; chain = chain.then(() => DB.set(id, { map: o })).catch(() => {}); },
+    statements: () => S.statements,
+    putStatement: (st) => { const i = S.statements.findIndex((x) => x.id === st.id); if (i >= 0) S.statements[i] = st; else S.statements.push(st); chain = chain.then(() => DB.set('st_' + st.id, st)).catch(() => {}); },
+    delStatement: (id) => { S.statements = S.statements.filter((x) => x.id !== id); chain = chain.then(() => DB.del('st_' + id)).catch(() => {}); },
+  };
+  async function syncDrive(auto, force) {
+    if (S.drive && S.drive.state === 'busy') return;
+    if (!Auth.configured()) return;
+    S.drive = { state: 'busy' }; if (!auto) render();
+    try {
+      const tok = await (auto ? Auth.silent() : Auth.token());
+      const r = await Sy.run(tok, SYNC_IO, force);
+      S.drive = { state: 'done', at: Date.now(), r };
+      render();
+    } catch (e) { S.drive = auto ? { state: 'idle', note: (e && e.message) || '' } : { state: 'error', msg: (e && e.message) || 'Sync failed.' }; if (!auto) render(); }
+  }
+  function driveCard() {
+    const d = S.drive || {}, last = Sy.meta().last;
+    const msg = d.state === 'busy' ? 'Syncing' : d.state === 'error' ? d.msg : d.state === 'done' ? (d.r.skipped ? 'Already up to date.' : 'Synced. ' + (d.r.changed ? d.r.changed + ' item(s) received from another device. ' : '') + (d.r.pushed ? 'Your changes were saved to Drive.' : '')) : (last ? '' : 'Not synced yet.');
+    return card(h('h2', null, 'Sync between devices'),
+      h('p', { class: 'sub' }, 'Statements, names you added, category changes and paid marks are kept in a private file in your own Google Drive (an app-only folder, not shown in your Drive). Sign in on each device and they stay the same. Your personal details for unlocking PDFs are not synced: enter them on each device.'),
+      h('div', { class: 'row' }, btn('Sync now', () => syncDrive(false, true)), h('span', { class: 'sub' }, [msg, last ? 'Last synced ' + new Date(last).toLocaleString() : ''].filter(Boolean).join(' · '))));
+  }
   function addStatement(st) {
     S.statements.filter((x) => x.cardKey === st.cardKey && x.id !== st.id && x.summary && st.summary && x.summary.stmtDate === st.summary.stmtDate)
       .forEach((x) => { S.statements = S.statements.filter((y) => y.id !== x.id); remove('st_' + x.id); }); // same statement saved under an old wrong id
@@ -608,7 +641,7 @@
   }
   function afterUnlock() {
     const last = S.settings.lastSync || 0;
-    if (Auth.configured() && Date.now() - last > 20 * 3600 * 1000) syncGmail(true);
+    if (Auth.configured()) syncDrive(true).then(() => { if (Date.now() - last > 20 * 3600 * 1000) syncGmail(true); });
   }
   const DIB_HELPER = 'http://127.0.0.1:8787';
   async function dibHelperUp() { // the optional local helper that opens DIB statement links
@@ -649,6 +682,7 @@
       S.settings.lastSync = Date.now();
       await save('settings', S.settings); await save('seen', { map: S.seen });
       S.sync = { state: 'done', c };
+      schedDrive();
     } catch (e) { S.sync = auto ? null : { state: 'error', msg: e.message || 'Could not fetch from Gmail.' }; }
     render();
   }

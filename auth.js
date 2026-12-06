@@ -1,7 +1,7 @@
 (function () {
   'use strict';
   const CFG = window.APP_CONFIG || {};
-  const SCOPE = 'openid email https://www.googleapis.com/auth/gmail.readonly';
+  const SCOPE = 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/drive.appdata';
   let token = null, exp = 0, gsi = null;
 
   function configured() { return CFG.clientId && !/^YOUR_/.test(CFG.clientId); }
