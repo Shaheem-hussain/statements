@@ -37,6 +37,7 @@
   const nf = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const nfIN = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   function money(n, ccy) { const v = Math.abs(n); return (n < 0 ? '−' : '') + (ccy === 'INR' ? '₹' + nfIN.format(v) : 'AED ' + nf.format(v)); }
+  const SECRET = 'Regular credit'; // shown instead of the salary label, name and amount
   const amt = (n, ccy, cls) => h('span', { class: 'amt ' + (cls || '') }, money(n, ccy));
   function dfmt(iso, y) { if (!iso) return '—'; const d = new Date(iso + 'T00:00:00Z'); return d.getUTCDate() + ' ' + MONTHS[d.getUTCMonth()] + (y ? ' ' + d.getUTCFullYear() : ''); }
   function mlabel(ym, short) { const [y, m] = ym.split('-'); return (short ? MONTHS[+m - 1] : MONTHS_LONG[+m - 1]) + (short ? '' : ' ' + y); }
@@ -316,7 +317,7 @@
         flow = card(h('h2', null, 'Account money in and out'), h('div', { class: 'grid3' }, sbtn('in', 'Money in', amt(mi, 'AED'), 'tap to list'), sbtn('out', 'Money out', amt(-mo, 'AED'), cp ? 'incl. ' + money(cp, 'AED') + ' card payments · tap to list' : 'tap to list'), stat('Net', amt(r2(mi - mo), 'AED'))), h('div', { class: 'sub' }, 'ENBD account only. Follows the month or dates, category, search and sort above.'),
           shown.length ? h('div', { class: 'tbl' }, shown.map((t) => h('div', { class: 'tr', role: 'row' },
             h('div', { class: 'td date' }, dfmt(t.date, true)),
-            h('div', { class: 'td what' }, h('div', { class: 'strong' }, t.desc), h('div', { class: 'sub' }, t.type === 'card_payment' ? 'Card payment' : t.type), whoLine({ ...t, cardKey: 'enbd_account' })),
+            h('div', { class: 'td what' }, h('div', { class: 'strong' }, t.type === 'income' ? SECRET : t.desc), h('div', { class: 'sub' }, t.type === 'card_payment' ? 'Card payment' : t.type === 'income' ? 'credit' : t.type), t.type === 'income' ? null : whoLine({ ...t, cardKey: 'enbd_account' })),
             h('div', { class: 'td num' }, t.type === 'income' ? h('span', { class: 'amt plus' }, '******') : amt(t.dir === 'D' ? -t.amount : t.amount, 'AED', t.dir === 'C' ? 'plus' : ''))))) : null);
       }
     }
