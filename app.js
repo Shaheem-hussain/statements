@@ -516,6 +516,14 @@
       h('p', { class: 'sub' }, 'DIB emails only carry a link to a password page. A small helper on your Mac opens it for the app. In a terminal, from the project folder, run: node local/dib-service.js. Leave it running, then press a Rescan button.'),
       h('div', { class: 'row' }, btn('Check helper', async () => { S.dibMsg = 'Checking'; render(); S.dibMsg = (await dibHelperUp()) ? 'Helper is running.' : 'Helper not reachable on this device.'; render(); }), S.dibMsg ? h('span', { class: 'sub' }, S.dibMsg) : null));
   }
+  function vReport(D) {
+    if (!S.statements.length) return emptyState();
+    const n = S.repN || 6;
+    const rpt = window.PwaReport.build({ D, statements: S.statements, names: S.names, overrides: S.overrides }, n);
+    return h('div', { class: 'stack' }, card(h('div', { class: 'noprint' }, h('h2', null, 'Spending report'),
+      h('p', { class: 'sub' }, 'A clean report of the last months with every transaction and its category, to share with an AI or an adviser. Press Save as PDF, then in the print window choose Save as PDF as the destination. It contains your transactions, names you added and card last digits only: check it before sharing.'),
+      h('div', { class: 'row' }, h('label', { class: 'fld' }, h('span', { class: 'k' }, 'Months'), h('select', { 'aria-label': 'Months in the report', onchange: (e) => { S.repN = +e.target.value; render(); } }, [3, 6, 9, 12].map((m) => h('option', { value: m, selected: m === n }, m)))), btn('Save as PDF', () => window.print())))), h('div', { class: 'rptwrap' }, rpt));
+  }
   function vLog() { return h('div', { class: 'stack' }, dibHelperCard(), logCard() || card(h('h2', null, 'Last fetch log'), h('p', { class: 'sub' }, 'No scan yet. Press a Rescan button first.'))); }
 
   function vSBI(D) {
@@ -696,7 +704,7 @@
   }
 
   /* ---------- shell ---------- */
-  const TABS = [['overview', 'Overview'], ['dues', 'Dues'], ['spending', 'Spending'], ['plans', 'Installments'], ['cards', 'Cards'], ['sbi', 'SBI (INR)'], ['upload', 'Upload'], ['log', 'Scan log']];
+  const TABS = [['overview', 'Overview'], ['dues', 'Dues'], ['spending', 'Spending'], ['plans', 'Installments'], ['cards', 'Cards'], ['sbi', 'SBI (INR)'], ['upload', 'Upload'], ['log', 'Scan log'], ['report', 'Report']];
   /* ---------- theme: auto (system), light or dark ---------- */
   const THEMES = ['auto', 'light', 'dark'];
   function applyTheme(t) {
@@ -714,7 +722,7 @@
     const D = A.build(S.statements, { today: todayIso(), overrides: S.overrides, manualPaid: S.manualPaid });
     S._D = D;
     document.body.classList.toggle('hide', S.hide);
-    const views = { overview: vOverview, dues: vDues, spending: vSpending, plans: vPlans, cards: vCards, sbi: vSBI, upload: vUpload, log: vLog };
+    const views = { overview: vOverview, dues: vDues, spending: vSpending, plans: vPlans, cards: vCards, sbi: vSBI, upload: vUpload, log: vLog, report: vReport };
     const head = h('header', { class: 'top' }, h('div', { class: 'wrap row between' }, h('div', { class: 'brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('span', null, 'Statements')),
       h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(S.hide), onclick: () => { S.hide = !S.hide; try { localStorage.setItem('hide', S.hide ? '1' : '0'); } catch (e) { /* ignore */ } render(); } }, S.hide ? 'Show amounts' : 'Hide amounts'), btn('Theme: ' + getTheme()[0].toUpperCase() + getTheme().slice(1), cycleTheme, 'ghost'), btn(S.sync && S.sync.state === 'work' ? 'Fetching…' : 'Fetch from Gmail', () => syncGmail(false), 'primary'))),
       h('nav', { class: 'wrap tabs', role: 'tablist' }, TABS.map((t) => h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), role: 'tab', 'aria-selected': String(S.tab === t[0]), onclick: () => { S.tab = t[0]; S.month = null; S.cat = 'All'; S.card = 'All'; S.q = ''; S.limit = 40; render(); window.scrollTo(0, 0); } }, t[1]))));
