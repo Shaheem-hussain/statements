@@ -286,7 +286,8 @@
     const pickCat = (cat) => { S.cat = S.cat === cat ? 'All' : cat; S.limit = 40; render(); if (S.cat !== 'All') toTxns(); };
     const gk = (r) => (r.cardKey === 'enbd_account' && (r.type === 'transfer' || r.type === 'income') && whoName(r)) || r.merchant;
     const merch = {}; f.forEach((r) => { merch[gk(r)] = (merch[gk(r)] || 0) + (r.dir === 'D' ? r.amount : -r.amount); });
-    const top = Object.keys(merch).map((m) => ({ label: m, v: r2(merch[m]) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v).slice(0, 15);
+    const mAll = Object.keys(merch).map((m) => ({ label: m, v: r2(merch[m]) })), posAll = mAll.filter((x) => x.v > 0).sort((a, b) => b.v - a.v), negAll = mAll.filter((x) => x.v < 0).sort((a, b) => a.v - b.v);
+    const top = posAll.slice(0, 15), topSum = r2(top.reduce((a, x) => a + x.v, 0)), restSum = r2(posAll.slice(15).reduce((a, x) => a + x.v, 0)), negSum = r2(negAll.reduce((a, x) => a + x.v, 0));
     const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Month' }, [h('button', { class: 'chip' + (!S.month ? ' on' : ''), onclick: () => { S.month = null; S.from = ''; S.to = ''; render(); } }, 'All')].concat(months.map((m) => h('button', { class: 'chip' + (S.month === m ? ' on' : ''), onclick: () => { S.month = m; S.from = ''; S.to = ''; render(); } }, mlabel(m, true) + ' ' + m.slice(2, 4)))));
     const hasRange = !!(S.from || S.to);
     const setRange = (k, v) => { S[k] = v; S.month = null; S.limit = 40; render(); };
@@ -334,7 +335,9 @@
       flow,
       hasRange && ct.length ? card(h('div', { class: 'k' }, 'Most spent on'), h('div', { class: 'big' }, ct[0].cat), h('div', { class: 'sub' }, money(ct[0].v, ccy) + ' of ' + money(total, ccy) + ' (' + Math.round((ct[0].v / Math.max(total, 1)) * 100) + '%)' + (top.length ? ' · biggest merchant ' + top[0].label + ', ' + money(top[0].v, ccy) : ''))) : null,
       ct.length ? card(h('div', { class: 'row between' }, h('h2', null, 'By category'), S.cat !== 'All' ? btn('Show all categories', () => { S.cat = 'All'; render(); }, 'link') : h('span', { class: 'sub' }, 'Tap a category to see its transactions')), hbars(ct.map((c) => ({ label: c.cat, v: c.v })), ccy, ct.reduce((a, c) => a + c.v, 0), pickCat, S.cat)) : null,
-      top.length ? card(h('h2', null, S.cat !== 'All' ? 'Top in ' + S.cat : 'Top merchants and people'), hbars(top, ccy, 0, (label) => { S.q = S.q === label ? '' : label; S.limit = 40; render(); toTxns(); }, S.q), h('div', { class: 'sub' }, 'Tap a name to list its transactions.')) : null,
+      top.length ? card(h('h2', null, S.cat !== 'All' ? 'Top in ' + S.cat : 'Top merchants and people'), hbars(top, ccy, 0, (label) => { S.q = S.q === label ? '' : label; S.limit = 40; render(); toTxns(); }, S.q), h('div', { class: 'sub' }, 'Tap a name to list its transactions.'),
+        h('div', { class: 'sub mt' }, 'How this adds up: top ' + top.length + ' ' + money(topSum, ccy) + (restSum ? ' + ' + posAll.slice(15).length + ' smaller ' + money(restSum, ccy) : '') + (negSum ? ' − refunds, reversals and credits ' + money(-negSum, ccy) : '') + ' = ' + money(total, ccy) + '.'),
+        negAll.length ? h('div', { class: 'sub' }, 'Credits taken off: ' + negAll.slice(0, 4).map((x) => x.label + ' ' + money(-x.v, ccy)).join(' · ') + (negAll.length > 4 ? ' · and ' + (negAll.length - 4) + ' more' : '')) : null) : null,
       card(h('h2', { id: 'txns' }, S.cat !== 'All' ? S.cat + ' transactions' : 'Transactions'), f.length ? table : h('p', { class: 'sub' }, 'Nothing matches these filters.'),
         f.length > S.limit ? btn('Show more', () => { S.limit += 60; render(); }, 'link') : null,
         h('div', { class: 'note' }, 'Changing a category applies to every transaction from that merchant and is remembered.')));
