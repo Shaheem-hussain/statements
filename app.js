@@ -242,7 +242,7 @@
       add(spend, card(h('div', { class: 'row between' }, h('h2', null, 'Spending in ' + mlabel(sel)), h('div', { class: 'k' }, 'AED, by transaction date')),
         h('div', { class: 'big' }, amt(total, 'AED')),
         monthPrev(months, sel, D),
-        cats.length ? hbars(cats.map((c) => ({ label: c.cat, v: c.v })), 'AED', total, (cat) => { S.tab = 'spending'; S.month = sel; S.from = ''; S.to = ''; S.cat = cat; S.card = 'All'; S.q = ''; S.limit = 40; render(); toTxns(); }) : h('p', { class: 'sub' }, 'No spending in this month.'),
+        cats.length ? hbars(cats.map((c) => ({ label: c.cat, v: c.v })), 'AED', total, (cat) => { S.tab = 'spending'; S.month = sel; S.from = ''; S.to = ''; S.cat = 'All'; S.pc = cat; S.pq = ''; S.card = 'All'; S.q = ''; S.limit = 40; render(); toTxns(); }) : h('p', { class: 'sub' }, 'No spending in this month.'),
         trend.length > 1 ? h('div', null, h('div', { class: 'k mt' }, 'Month by month'), columns(trend, 'AED', sel, (k) => { S.month = k; render(); })) : null,
         h('div', { class: 'note' }, 'Statement cycles differ per card, so the newest month can be partly filled until every card has a later statement.')));
     }
@@ -283,9 +283,11 @@
     const f = rows.filter((r) => (!S.month || r.month === S.month) && (!S.from || r.date >= S.from) && (!S.to || r.date <= S.to) && (S.cat === 'All' || r.category === S.cat) && (S.card === 'All' || r.cardKey === S.card) && (!S.q || (r.merchant + ' ' + r.desc + ' ' + whoName(r)).toUpperCase().includes(S.q.toUpperCase())));
     const total = r2(f.reduce((a, r) => a + (r.dir === 'D' ? r.amount : -r.amount), 0));
     const ct = catTotals(rows.filter((r) => (!S.month || r.month === S.month) && (!S.from || r.date >= S.from) && (!S.to || r.date <= S.to) && (S.card === 'All' || r.cardKey === S.card) && (!S.q || (r.merchant + ' ' + r.desc + ' ' + whoName(r)).toUpperCase().includes(S.q.toUpperCase())))); // all categories in the chosen period, so the chart stays usable while one is selected
-    const pickCat = (cat) => { S.cat = S.cat === cat ? 'All' : cat; S.limit = 40; render(); if (S.cat !== 'All') toTxns(); };
+    const pc = S.pc && cats.includes(S.pc) ? S.pc : '', pq = S.pq || '';
+    const pickCat = (cat) => { S.pc = pc === cat ? '' : cat; S.pq = ''; S.limit = 40; render(); if (S.pc) toTxns(); };
     const gk = (r) => (r.cardKey === 'enbd_account' && (r.type === 'transfer' || r.type === 'income') && whoName(r)) || r.merchant;
-    const merch = {}; f.forEach((r) => { merch[gk(r)] = (merch[gk(r)] || 0) + (r.dir === 'D' ? r.amount : -r.amount); });
+    const fpc = f.filter((r) => !pc || r.category === pc), totalPc = r2(fpc.reduce((a, r) => a + (r.dir === 'D' ? r.amount : -r.amount), 0)), fp = fpc.filter((r) => !pq || gk(r) === pq); // taps only narrow the lists below, not the totals above
+    const merch = {}; fpc.forEach((r) => { merch[gk(r)] = (merch[gk(r)] || 0) + (r.dir === 'D' ? r.amount : -r.amount); });
     const mAll0 = Object.keys(merch).map((m) => ({ label: m, v: r2(merch[m]) })), pairs = [];
     mAll0.filter((x) => x.v < 0).forEach((n) => { const p = mAll0.find((x) => x.v > 0 && Math.abs(x.v + n.v) < 0.01); if (p) { pairs.push(p.label + ' ' + money(p.v, ccy) + ' cancelled by ' + n.label); p.v = 0; n.v = 0; } }); // a charge turned into an installment plan, or refunded in full
     const mAll = mAll0.filter((x) => x.v !== 0), posAll = mAll.filter((x) => x.v > 0).sort((a, b) => b.v - a.v), negAll = mAll.filter((x) => x.v < 0).sort((a, b) => a.v - b.v);
@@ -326,7 +328,7 @@
     }
     const SORTS = ['Newest first', 'Oldest first', 'Largest first', 'Smallest first'], sv = (r) => (r.dir === 'D' ? r.amount : -r.amount);
     const cmp = { 'Newest first': (x, y) => (x.date < y.date ? 1 : x.date > y.date ? -1 : 0), 'Oldest first': (x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0), 'Largest first': (x, y) => sv(y) - sv(x), 'Smallest first': (x, y) => sv(x) - sv(y) }[S.sort || SORTS[0]];
-    const sorted = f.slice().sort(cmp);
+    const sorted = fp.slice().sort(cmp);
     const table = h('div', { class: 'tbl', role: 'table' }, sorted.slice(0, S.limit).map((r) => h('div', { class: 'tr', role: 'row' },
       h('div', { class: 'td date' }, dfmt(r.date, true)),
       h('div', { class: 'td what' }, h('div', { class: 'strong' }, r.merchant || r.desc), h('div', { class: 'sub' }, P.CARDS[r.cardKey].name + (r.type === 'installment' ? ' · installment' : '')), whoLine(r)),
@@ -336,13 +338,13 @@
       card(chips, range, filters, h('div', { class: 'row between mt' }, h('div', null, h('div', { class: 'k' }, (hasRange ? (S.from ? dfmt(S.from, true) : 'Start') + ' to ' + (S.to ? dfmt(S.to, true) : 'today') : S.month ? mlabel(S.month) : 'All months') + (S.cat !== 'All' ? ' · ' + S.cat : '')), h('div', { class: 'big' }, amt(total, ccy))), h('div', { class: 'k' }, f.length + ' transactions'))),
       flow,
       hasRange && ct.length ? card(h('div', { class: 'k' }, 'Most spent on'), h('div', { class: 'big' }, ct[0].cat), h('div', { class: 'sub' }, money(ct[0].v, ccy) + ' of ' + money(total, ccy) + ' (' + Math.round((ct[0].v / Math.max(total, 1)) * 100) + '%)' + (top.length ? ' · biggest merchant ' + top[0].label + ', ' + money(top[0].v, ccy) : ''))) : null,
-      ct.length ? card(h('div', { class: 'row between' }, h('h2', null, 'By category'), S.cat !== 'All' ? btn('Show all categories', () => { S.cat = 'All'; render(); }, 'link') : h('span', { class: 'sub' }, 'Tap a category to see its transactions')), hbars(ct.map((c) => ({ label: c.cat, v: c.v })), ccy, ct.reduce((a, c) => a + c.v, 0), pickCat, S.cat)) : null,
-      top.length ? card(h('h2', null, S.cat !== 'All' ? 'Top in ' + S.cat : 'Top merchants and people'), hbars(top, ccy, 0, (label) => { S.q = S.q === label ? '' : label; S.limit = 40; render(); toTxns(); }, S.q), h('div', { class: 'sub' }, 'Tap a name to list its transactions.'),
-        h('div', { class: 'sub mt' }, 'How this adds up: top ' + top.length + ' ' + money(topSum, ccy) + (restSum ? ' + ' + posAll.slice(15).length + ' smaller ' + money(restSum, ccy) : '') + (negSum ? ' − refunds, reversals and credits ' + money(-negSum, ccy) : '') + ' = ' + money(total, ccy) + '.'),
+      ct.length ? card(h('div', { class: 'row between' }, h('h2', null, 'By category'), pc ? btn('Show all categories', () => { S.pc = ''; S.pq = ''; render(); }, 'link') : h('span', { class: 'sub' }, 'Tap a category to see its transactions')), hbars(ct.map((c) => ({ label: c.cat, v: c.v })), ccy, ct.reduce((a, c) => a + c.v, 0), pickCat, pc)) : null,
+      top.length ? card(h('h2', null, pc ? 'Top in ' + pc : 'Top merchants and people'), hbars(top, ccy, 0, (label) => { S.pq = pq === label ? '' : label; S.limit = 40; render(); if (S.pq) toTxns(); }, pq), h('div', { class: 'sub' }, 'Tap a name to list its transactions.'),
+        h('div', { class: 'sub mt' }, 'How this adds up: top ' + top.length + ' ' + money(topSum, ccy) + (restSum ? ' + ' + posAll.slice(15).length + ' smaller ' + money(restSum, ccy) : '') + (negSum ? ' − refunds, reversals and credits ' + money(-negSum, ccy) : '') + ' = ' + money(totalPc, ccy) + '.'),
         pairs.length ? h('div', { class: 'sub' }, 'Charge and credit of the same amount cancel out, so they are left out: ' + pairs.join(' · ') + '.') : null,
         negAll.length ? h('div', { class: 'sub' }, 'Credits taken off: ' + negAll.slice(0, 4).map((x) => x.label + ' ' + money(-x.v, ccy)).join(' · ') + (negAll.length > 4 ? ' · and ' + (negAll.length - 4) + ' more' : '')) : null) : null,
-      card(h('h2', { id: 'txns' }, S.cat !== 'All' ? S.cat + ' transactions' : 'Transactions'), f.length ? table : h('p', { class: 'sub' }, 'Nothing matches these filters.'),
-        f.length > S.limit ? btn('Show more', () => { S.limit += 60; render(); }, 'link') : null,
+      card(h('div', { class: 'row between' }, h('h2', { id: 'txns' }, (pq || pc ? [pq, pc].filter(Boolean).join(' · ') + ' transactions' : 'Transactions') + ' (' + fp.length + ')'), pq || pc ? btn('Clear taps', () => { S.pc = ''; S.pq = ''; render(); }, 'link') : null), fp.length ? table : h('p', { class: 'sub' }, 'Nothing matches these filters.'),
+        fp.length > S.limit ? btn('Show more', () => { S.limit += 60; render(); }, 'link') : null,
         h('div', { class: 'note' }, 'Changing a category applies to every transaction from that merchant and is remembered.')));
   }
   // Name for a bank transfer: your own label first (kept per masked account, else per row), then what the statement printed.
@@ -766,7 +768,7 @@
     const views = { overview: vOverview, dues: vDues, spending: vSpending, plans: vPlans, cards: vCards, sbi: vSBI, upload: vUpload, log: vLog, report: vReport };
     const head = h('header', { class: 'top' }, h('div', { class: 'wrap row between' }, h('div', { class: 'brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('span', null, 'Statements')),
       h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(S.hide), onclick: () => { S.hide = !S.hide; try { localStorage.setItem('hide', S.hide ? '1' : '0'); } catch (e) { /* ignore */ } render(); } }, S.hide ? 'Show amounts' : 'Hide amounts'), btn('Theme: ' + getTheme()[0].toUpperCase() + getTheme().slice(1), cycleTheme, 'ghost'), btn(S.sync && S.sync.state === 'work' ? 'Fetching…' : 'Fetch from Gmail', () => syncGmail(false), 'primary'))),
-      h('nav', { class: 'wrap tabs', role: 'tablist' }, TABS.map((t) => h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), role: 'tab', 'aria-selected': String(S.tab === t[0]), onclick: () => { S.tab = t[0]; S.month = null; S.cat = 'All'; S.card = 'All'; S.q = ''; S.limit = 40; render(); window.scrollTo(0, 0); } }, t[1]))));
+      h('nav', { class: 'wrap tabs', role: 'tablist' }, TABS.map((t) => h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), role: 'tab', 'aria-selected': String(S.tab === t[0]), onclick: () => { S.tab = t[0]; S.month = null; S.cat = 'All'; S.pc = ''; S.pq = ''; S.card = 'All'; S.q = ''; S.limit = 40; render(); window.scrollTo(0, 0); } }, t[1]))));
     const body = h('main', { class: 'wrap' }, S.storeNote ? h('div', { class: 'banner' }, S.storeNote) : null, syncCard(), views[S.tab](D));
     const kept = keepInputs(root);
     root.replaceChildren(head, body, tip);
