@@ -387,7 +387,7 @@
   const SELF = /SHAHEEM|HUSSAIN/i; // credits from your own name are remittances you sent yourself
   function parseSIB(L, key) {
     const txt = L.join('\n');
-    const acctNo = (txt.match(/A\/C No: ?(\d+)/) || [])[1] || '';
+    const acctNo = (txt.match(/A\/C No: ?([\d*]+)/) || [])[1] || ''; // newer statements mask the middle digits
     const per = txt.match(/PERIOD FROM (\d{2}-\d{2}-\d{4}) to (\d{2}-\d{2}-\d{4})/i);
     const d8 = (s) => { const [d, m, y] = s.split('-').map(Number); return iso(y, m - 1, d); };
     const signed = (a, s) => (s === 'Dr' ? -num(a) : num(a));
@@ -438,7 +438,7 @@
     const gt = txt.match(/Grand Total : ([\d,]+\.\d{2}) ([\d,]+\.\d{2}) /) || txt.match(/Page Total : ([\d,]+\.\d{2}) ([\d,]+\.\d{2}) /);
     const checks = [
       chk('Opening + deposits - withdrawals = closing balance', closing, opening + C - D),
-      { name: 'Every row matches its running-balance change', expected: rowChecks.length, got: rowChecks.filter(Boolean).length, ok: rowChecks.length > 0 && rowChecks.every(Boolean) },
+      { name: 'Every row matches its running-balance change', expected: rowChecks.length, got: rowChecks.filter(Boolean).length, ok: rowChecks.every(Boolean) && (rowChecks.length > 0 || (/No transaction for this period/i.test(txt) && Math.abs(opening) >= 0)) }, // a month with no activity is valid when the bank says so
     ];
     if (gt) checks.push(chk('Withdrawals and deposits match the statement totals', num(gt[1]) + num(gt[2]), D + C));
     const pFrom = per ? d8(per[1]) : (txns[0] ? txns[0].date : null), pTo = per ? d8(per[2]) : (txns.length ? txns[txns.length - 1].date : null);
