@@ -88,10 +88,13 @@
     amex: { name: 'AMEX Gold', ccy: 'AED', color: '#b08d3c' },
     sbi: { name: 'SBI', ccy: 'INR', color: '#1c6fd1' },
     enbd_account: { name: 'ENBD Account', ccy: 'AED', color: '#e0301e' },
+    sib_nre: { name: 'SIB NRE', ccy: 'INR', color: '#0f8a8a' },
+    sib_nro: { name: 'SIB NRO', ccy: 'INR', color: '#9a6b2f' },
   };
 
   /* ---------- issuer detection ---------- */
   function detect(txt) {
+    if (/SIBL\d{7}/.test(txt) && /STATEMENT OF ACCOUNT FOR THE PERIOD/i.test(txt)) { if (/TYPE: ?SAVINGS BANK ?- ?NRO/i.test(txt)) return 'sib_nro'; if (/TYPE: ?SAVINGS BANK ?- ?NRE/i.test(txt)) return 'sib_nre'; }
     if (/American Express/i.test(txt)) return 'amex';
     if (/SBI Card|GSTIN of SBI/i.test(txt)) return 'sbi';
     if (/Dubai Islamic Bank/i.test(txt)) return 'dib';
@@ -380,12 +383,75 @@
     return { cardKey: 'enbd_account', last4: iban.slice(-3), refs: [], iban, period: { from: pFrom, to: pTo }, summary, txns, plans: [], checks };
   }
 
+  /* ---------- South Indian Bank NRE / NRO ---------- */
+  const SELF = /SHAHEEM|HUSSAIN/i; // credits from your own name are remittances you sent yourself
+  function parseSIB(L, key) {
+    const txt = L.join('\n');
+    const acctNo = (txt.match(/A\/C No: ?(\d+)/) || [])[1] || '';
+    const per = txt.match(/PERIOD FROM (\d{2}-\d{2}-\d{4}) to (\d{2}-\d{2}-\d{4})/i);
+    const d8 = (s) => { const [d, m, y] = s.split('-').map(Number); return iso(y, m - 1, d); };
+    const signed = (a, s) => (s === 'Dr' ? -num(a) : num(a));
+    const bf = L.map((l) => l.match(/^\d{2}-\d{2}-\d{4} B\/F ([\d,]+\.\d{2}) (Cr|Dr)$/)).find(Boolean);
+    if (!bf) throw new Error('SIB opening balance not found');
+    const opening = signed(bf[1], bf[2]);
+    const recRe = /^(\d{2})-(\d{2})-(\d{4}) (.+?) ([\d,]+\.\d{2}) ([\d,]+\.\d{2}) (Cr|Dr)$/;
+    const recs = [];
+    let cur = null;
+    for (const l of L) {
+      if (/^Page Total|^Grand Total|system-generated/i.test(l)) { cur = null; continue; }
+      const m = l.match(recRe);
+      if (m) { cur = { m, detail: [] }; recs.push(cur); continue; }
+      if (cur && cur.detail.length < 3) cur.detail.push(l); // reference tail, name and remark, branch or surname tail
+    }
+    let prev = opening;
+    const txns = [], rowChecks = [];
+    for (const r of recs) {
+      const m = r.m, amount = num(m[5]), bal = signed(m[6], m[7]);
+      const dir = bal - prev < 0 ? 'D' : 'C';
+      rowChecks.push(Math.abs(Math.abs(bal - prev) - amount) <= 0.011);
+      prev = bal;
+      const date = iso(+m[3], +m[2] - 1, +m[1]);
+      const d0 = r.detail[0] || '', d1 = r.detail[1] || '';
+      const full = m[4] + d0; // a wrapped reference number has no space at the break
+      const p = full.split('/');
+      let type = 'transfer', desc = m[4].slice(0, 60), party = '', acct, family = false;
+      if (/^IMPS Charges/i.test(m[4])) { type = 'fee'; desc = 'IMPS charges'; }
+      else if (p.includes('UPI')) {
+        party = (p[p.indexOf('UPI') + 3] || '').trim();
+        if (/^CRED( Club)?$/i.test(party)) { party = 'CRED'; desc = 'CRED bill payment'; }
+        else { desc = (dir === 'D' ? 'UPI to ' : 'UPI from ') + (party || 'unknown'); if (party) acct = 'UPI:' + party.toUpperCase(); }
+      } else if (dir === 'C' && p.includes('IMPS')) {
+        const name = (p[4] || '').trim(), rda = /RDA IM/.test(full);
+        if (rda || SELF.test(name)) { party = rda ? 'Aspora' : 'Own remittance'; desc = 'Remittance in' + (rda ? ' (Aspora)' : ''); acct = 'IN:' + party.toUpperCase(); }
+        else { party = name; desc = 'IMPS from ' + (name || 'unknown'); }
+      } else if (/^MOB\/MOB\//.test(m[4])) {
+        const ac = d0.match(/([A-Z]{4}0\w{6}#[A-Z0-9]+)#([^#]*)$/);
+        party = ((ac ? ac[2] : '') + ' ' + (/^[A-Za-z .]{1,20}$/.test(d1) ? d1 : '')).trim();
+        family = /^Family$/i.test(m[4].split('/')[3] || '');
+        desc = family ? 'Family transfer' : 'IMPS transfer';
+        if (ac) acct = ac[1];
+      }
+      txns.push({ date, postDate: date, desc, amount, dir, type, balance: bal, target: null, raw: m[4], ...(party ? { party } : {}), ...(acct ? { acct } : {}), ...(family ? { family: true } : {}) });
+    }
+    const closing = prev;
+    const D = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), C = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));
+    const gt = txt.match(/Grand Total : ([\d,]+\.\d{2}) ([\d,]+\.\d{2}) /) || txt.match(/Page Total : ([\d,]+\.\d{2}) ([\d,]+\.\d{2}) /);
+    const checks = [
+      chk('Opening + deposits - withdrawals = closing balance', closing, opening + C - D),
+      { name: 'Every row matches its running-balance change', expected: rowChecks.length, got: rowChecks.filter(Boolean).length, ok: rowChecks.length > 0 && rowChecks.every(Boolean) },
+    ];
+    if (gt) checks.push(chk('Withdrawals and deposits match the statement totals', num(gt[1]) + num(gt[2]), D + C));
+    const pFrom = per ? d8(per[1]) : (txns[0] ? txns[0].date : null), pTo = per ? d8(per[2]) : (txns.length ? txns[txns.length - 1].date : null);
+    const summary = { opening, closing, balance: closing, available: closing, stmtDate: pTo };
+    return { cardKey: key, last4: acctNo.slice(-4), refs: [acctNo], acctNo, period: { from: pFrom, to: pTo }, summary, txns, plans: [], checks };
+  }
+
   /* ---------- entry point ---------- */
   function parseStatement(pages) {
     const L = pages.flat();
     const key = detect(L.join('\n'));
     if (!key) throw new Error('Unrecognised statement layout');
-    const out = key === 'enbd_noon' || key === 'enbd_lulu' ? parseEnbdCard(L, key) : key === 'ei' ? parseEI(L) : key === 'dib' ? parseDIB(L) : key === 'amex' ? parseAmex(L) : key === 'sbi' ? parseSBI(L) : parseBank(L);
+    const out = key === 'enbd_noon' || key === 'enbd_lulu' ? parseEnbdCard(L, key) : key === 'ei' ? parseEI(L) : key === 'dib' ? parseDIB(L) : key === 'amex' ? parseAmex(L) : key === 'sbi' ? parseSBI(L) : key === 'sib_nre' || key === 'sib_nro' ? parseSIB(L, key) : parseBank(L);
     const meta = CARDS[out.cardKey];
     out.cardName = meta.name; out.ccy = meta.ccy;
     out.id = out.cardKey + '_' + (out.period.to || out.summary.stmtDate);

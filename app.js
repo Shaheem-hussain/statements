@@ -44,7 +44,7 @@
   function todayIso() { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 
   /* ---------- identity colors (fixed per card: categorical slots in order) ---------- */
-  const CARD_SLOT = { enbd_noon: 1, enbd_lulu: 2, ei: 3, dib: 4, amex: 5, sbi: 6, enbd_account: 7 };
+  const CARD_SLOT = { enbd_noon: 1, enbd_lulu: 2, ei: 3, dib: 4, amex: 5, sbi: 6, enbd_account: 7, sib_nre: 8, sib_nro: 3 };
   const cardDot = (k) => h('span', { class: 'dot', style: 'background:var(--s' + (CARD_SLOT[k] || 8) + ')' });
   const CAT_SLOT = { Remittance: 1, Installments: 2, Groceries: 3, Fuel: 4, Dining: 5, Travel: 6, Insurance: 7 };
 
@@ -109,6 +109,7 @@
       { id: 'enbd', pw: n.toUpperCase() + dd + mm },
       { id: 'amex', pw: dd + mm + yyyy },
     ];
+    out.push({ id: 'sib', pw: n.toLowerCase() + dd + mm });
     if (p.mobile) out.push({ id: 'dib', pw: n.toLowerCase() + p.mobile });
     (p.sbi || '').split(/[\s,]+/).filter(Boolean).forEach((l) => out.push({ id: 'sbi', pw: dd + mm + yyyy + l }));
     return out;
@@ -206,7 +207,7 @@
   function emptyState() {
     return card(h('h2', null, 'Add your first statement'),
       h('p', { class: 'lead' }, 'Drop in a card or bank statement PDF. It is unlocked and read in this browser, and only the parsed rows are saved.'),
-      h('p', null, 'Supported: ENBD (noon, LuLu and account), Emirates Islamic, DIB, AMEX and SBI.'),
+      h('p', null, 'Supported: ENBD (noon, LuLu and account), Emirates Islamic, DIB, AMEX, SBI and South Indian Bank NRE and NRO.'),
       btn('Fetch from Gmail', () => syncGmail(false), 'primary'), btn('Add PDFs by hand', () => { S.tab = 'upload'; render(); }));
   }
 
@@ -285,7 +286,7 @@
     const ct = catTotals(rows.filter((r) => (!S.month || r.month === S.month) && (!S.from || r.date >= S.from) && (!S.to || r.date <= S.to) && (S.card === 'All' || r.cardKey === S.card) && (!S.q || (r.merchant + ' ' + r.desc + ' ' + whoName(r)).toUpperCase().includes(S.q.toUpperCase())))); // all categories in the chosen period, so the chart stays usable while one is selected
     const pc = S.pc && cats.includes(S.pc) ? S.pc : '', pq = S.pq || '';
     const pickCat = (cat) => { S.pc = pc === cat ? '' : cat; S.pq = ''; S.limit = 40; render(); if (S.pc) toTxns(); };
-    const gk = (r) => (r.cardKey === 'enbd_account' && (r.type === 'transfer' || r.type === 'income') && whoName(r)) || r.merchant;
+    const gk = (r) => (A.isBank(r.cardKey) && (r.type === 'transfer' || r.type === 'income') && whoName(r)) || r.merchant;
     const fpc = f.filter((r) => !pc || r.category === pc), totalPc = r2(fpc.reduce((a, r) => a + (r.dir === 'D' ? r.amount : -r.amount), 0)), fp = fpc.filter((r) => !pq || gk(r) === pq); // taps only narrow the lists below, not the totals above
     const merch = {}; fpc.forEach((r) => { merch[gk(r)] = (merch[gk(r)] || 0) + (r.dir === 'D' ? r.amount : -r.amount); });
     const mAll0 = Object.keys(merch).map((m) => ({ label: m, v: r2(merch[m]) })), pairs = [];
@@ -351,7 +352,7 @@
   const nameKey = (t) => (t.acct ? 'a:' + t.acct : 't:' + t.id);
   const whoName = (t) => S.names[nameKey(t)] || t.party || '';
   function whoLine(t) {
-    if (t.cardKey !== 'enbd_account' || (t.type !== 'transfer' && t.type !== 'income')) return null;
+    if (!A.isBank(t.cardKey) || (t.type !== 'transfer' && t.type !== 'income')) return null;
     const n = whoName(t);
     return h('div', { class: 'sub' }, (t.dir === 'D' ? 'To ' : 'From ') + (n || 'unknown') + ' ', btn(n ? 'Rename' : 'Add name', () => {
       const v = window.prompt('Name for this ' + (t.acct ? 'account (applies to every transfer to it)' : 'transfer'), S.names[nameKey(t)] || t.party || '');
@@ -406,13 +407,13 @@
     a.download = 'issue-' + s.id + '.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
   /* ---------- coverage: which statements are present, per card and month ---------- */
-  const COVER_ORDER = ['enbd_noon', 'enbd_lulu', 'ei', 'dib', 'amex', 'sbi', 'enbd_account'];
+  const COVER_ORDER = ['enbd_noon', 'enbd_lulu', 'ei', 'dib', 'amex', 'sbi', 'enbd_account', 'sib_nre', 'sib_nro'];
   function coverKey(s) { // card statements by statement date; the account by the month most of its period falls in
-    if (s.cardKey === 'enbd_account' && s.period.from && s.period.to) return new Date((Date.parse(s.period.from) + Date.parse(s.period.to)) / 2).toISOString().slice(0, 7);
+    if (A.isBank(s.cardKey) && s.period.from && s.period.to) return new Date((Date.parse(s.period.from) + Date.parse(s.period.to)) / 2).toISOString().slice(0, 7);
     return (genDate(s) || '').slice(0, 7);
   }
   /* ---------- debugging: Gmail search for one card and month, and the last scan's log ---------- */
-  const SENDERS = { enbd_noon: 'emiratesnbd OR enbd', enbd_lulu: 'emiratesnbd OR enbd', enbd_account: 'emiratesnbd OR enbd', ei: 'emiratesislamic', dib: 'dib.ae OR dubaiislamic', amex: 'americanexpress OR aexp', sbi: 'sbicard' };
+  const SENDERS = { enbd_noon: 'emiratesnbd OR enbd', enbd_lulu: 'emiratesnbd OR enbd', enbd_account: 'emiratesnbd OR enbd', ei: 'emiratesislamic', dib: 'dib.ae OR dubaiislamic', amex: 'americanexpress OR aexp', sbi: 'sbicard', sib_nre: 'southindianbank OR sib.bank.in', sib_nro: 'southindianbank OR sib.bank.in' };
   const gd = (d) => d.getUTCFullYear() + '/' + (d.getUTCMonth() + 1) + '/' + d.getUTCDate();
   async function probeMonth(card, m) {
     const y = +m.slice(0, 4), mo = +m.slice(5, 7) - 1;
@@ -542,12 +543,40 @@
   }
   function vLog() { return h('div', { class: 'stack' }, driveCard(), dibHelperCard(), logCard() || card(h('h2', null, 'Last fetch log'), h('p', { class: 'sub' }, 'No scan yet. Press a Rescan button first.'))); }
 
-  function vSBI(D) {
-    const sbi = D.latest.sbi;
-    if (!sbi) return card(h('h2', null, 'SBI card'), h('p', { class: 'sub' }, 'Upload an SBI statement to see it here. It is tracked in rupees, separately from your AED cards.'));
+  function accountsCard(D) {
+    const acc = D.india.accounts;
+    if (!acc.length) return null;
+    return card(h('h2', null, 'South Indian Bank'), h('div', { class: 'sub' }, 'Rupees. Aspora lands in the NRE; family support and the card bill go out from it.'),
+      h('div', { class: 'grid2' }, acc.map((a) => h('div', { class: 'stack' }, h('div', { class: 'li-main' }, cardDot(a.key), h('h3', null, a.name), h('span', { class: 'sub' }, dfmt(a.period.from) + ' – ' + dfmt(a.period.to, true))),
+        h('div', { class: 'grid3' }, stat('Balance', amt(a.closing, 'INR')), stat('Money in', amt(a.in, 'INR')), stat('Money out', amt(a.out, 'INR')))))));
+  }
+  function remitCard(D) {
+    const rows = D.rows.filter((r) => r.ccy === 'INR' && A.isBank(r.cardKey));
+    if (!rows.length) return null;
+    const months = Array.from(new Set(rows.map((r) => r.month))).sort().reverse();
+    const isIn = (r) => r.dir === 'C' && /^(Aspora|Own remittance)$/.test(r.party || '');
+    const sumOf = (f) => r2(rows.filter(f).reduce((a, r) => a + r.amount, 0));
+    const line = months.map((m) => {
+      const inn = sumOf((r) => r.month === m && isIn(r)), fam = sumOf((r) => r.month === m && r.dir === 'D' && r.category === 'Family support'), oth = sumOf((r) => r.month === m && r.dir === 'D' && r.spend && r.category !== 'Family support');
+      return h('div', { class: 'tr' }, h('div', { class: 'td date' }, mlabel(m)), h('div', { class: 'td what' }, h('div', { class: 'strong' }, 'In ', amt(inn, 'INR', 'plus')), h('div', { class: 'sub' }, 'Family ' + money(fam, 'INR') + ' · other out ' + money(oth, 'INR'))), h('div', { class: 'td num' }, amt(r2(inn - fam - oth), 'INR')));
+    });
+    const who = {};
+    rows.filter((r) => r.dir === 'D' && r.category === 'Family support').forEach((r) => { const k = whoName(r) || r.merchant; who[k] = (who[k] || 0) + r.amount; });
+    const people = Object.keys(who).map((k) => ({ label: k, v: r2(who[k]) })).sort((a, b) => b.v - a.v);
+    const pairs = D.india.pairs.filter((x) => x.credit.party === 'Aspora' || x.count);
+    return card(h('h2', null, 'Money from Aspora and family support'), h('div', { class: 'sub' }, 'The right column is what is left after family support and other spending. A transfer counts as family support when it carries the Family remark, or when you change its category to Family support in the list below.'),
+      h('div', { class: 'tbl' }, line),
+      people.length ? h('div', { class: 'sub mt' }, 'Family support so far: ' + people.map((x) => x.label + ' ' + money(x.v, 'INR')).join(' · ')) : null,
+      pairs.length ? h('div', { class: 'sub mt' }, 'Aspora, matched to card purchases by date: ' + pairs.map((x) => dfmt(x.credit.date) + ' ' + money(x.credit.amount, 'INR') + (x.aed ? ' for AED ' + nf.format(x.aed) + ' (₹' + x.inrPerAed + ' per AED)' : ' (no card purchase found)')).join(' · ')) : null);
+  }
+  function vIndia(D) {
+    const sbi = D.latest.sbi, acc = D.india.accounts;
+    if (!sbi && !acc.length) return card(h('h2', null, 'India (INR)'), h('p', { class: 'sub' }, 'Upload an SBI card statement or a South Indian Bank NRE or NRO statement to see it here. Rupees are kept separate from your AED cards.'));
+    const keys = ['sbi', 'sib_nre', 'sib_nro'];
+    if (!sbi) return h('div', { class: 'stack' }, accountsCard(D), remitCard(D), spendingView(D, 'INR', keys));
     const d = D.dues.find((x) => x.cardKey === 'sbi');
     const rate = parseFloat(S.settings.inrRate);
-    const spendRows = filterRows(D, 'INR', ['sbi']);
+    const spendRows = filterRows(D, 'INR', ['sbi']); // card spend only, so the due and rate figures stay about the card
     const tot = r2(spendRows.reduce((a, r) => a + (r.dir === 'D' ? r.amount : -r.amount), 0));
     const rewards = D.rows.filter((r) => r.cardKey === 'sbi' && r.type === 'cashback').reduce((a, r) => a + r.amount, 0);
     const top = card(h('div', { class: 'row between' }, h('div', { class: 'li-main' }, cardDot('sbi'), h('div', null, h('h3', null, 'SBI card'), h('div', { class: 'sub' }, 'Rupees. Paid from India, so it never shows on your ENBD account.'))), pill(d.status)),
@@ -556,7 +585,7 @@
       h('div', { class: 'row' }, h('label', { class: 'chk' }, h('input', { type: 'checkbox', checked: !!S.manualPaid[d.stmtId], onchange: (e) => { S.manualPaid[d.stmtId] = e.target.checked; save('paid', { map: S.manualPaid }); render(); } }), 'I paid this statement')),
       h('div', { class: 'row fx' }, h('label', null, 'AED per ₹1 ', h('input', { type: 'number', step: '0.0001', min: '0', placeholder: 'e.g. 0.0425', value: S.settings.inrRate || '', onchange: (e) => { S.settings.inrRate = e.target.value; save('settings', S.settings); render(); } })), rate > 0 ? h('div', { class: 'sub' }, 'Spend in this view is about ', amt(tot * rate, 'AED'), ' and the total due about ', amt(d.totalDue * rate, 'AED'), ' at your rate. Rates are typed in; the page cannot look them up.', rate > 0.2 ? h('div', { class: 'sub bad' }, 'That rate looks too high: one rupee is worth about AED 0.04, so ₹100 is about AED 4.') : null) : h('div', { class: 'sub' }, 'Optional. Enter a rate to see AED equivalents.')),
       rewards > 0 ? h('div', { class: 'sub' }, 'Fuel surcharge waivers this statement: ', amt(rewards, 'INR')) : null);
-    return h('div', { class: 'stack' }, top, spendingView(D, 'INR', ['sbi']));
+    return h('div', { class: 'stack' }, accountsCard(D), top, remitCard(D), spendingView(D, 'INR', ['sbi', 'sib_nre', 'sib_nro']));
   }
 
   function vUpload() {
@@ -747,7 +776,7 @@
   }
 
   /* ---------- shell ---------- */
-  const TABS = [['overview', 'Overview'], ['dues', 'Dues'], ['spending', 'Spending'], ['plans', 'Installments'], ['cards', 'Cards'], ['sbi', 'SBI (INR)'], ['upload', 'Upload'], ['log', 'Scan log'], ['report', 'Report']];
+  const TABS = [['overview', 'Overview'], ['dues', 'Dues'], ['spending', 'Spending'], ['plans', 'Installments'], ['cards', 'Cards'], ['india', 'India (INR)'], ['upload', 'Upload'], ['log', 'Scan log'], ['report', 'Report']];
   /* ---------- theme: auto (system), light or dark ---------- */
   const THEMES = ['auto', 'light', 'dark'];
   function applyTheme(t) {
@@ -765,7 +794,7 @@
     const D = A.build(S.statements, { today: todayIso(), overrides: S.overrides, manualPaid: S.manualPaid });
     S._D = D;
     document.body.classList.toggle('hide', S.hide);
-    const views = { overview: vOverview, dues: vDues, spending: vSpending, plans: vPlans, cards: vCards, sbi: vSBI, upload: vUpload, log: vLog, report: vReport };
+    const views = { overview: vOverview, dues: vDues, spending: vSpending, plans: vPlans, cards: vCards, india: vIndia, upload: vUpload, log: vLog, report: vReport };
     const head = h('header', { class: 'top' }, h('div', { class: 'wrap row between' }, h('div', { class: 'brand' }, h('span', { class: 'mark', 'aria-hidden': 'true' }), h('span', null, 'Statements')),
       h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', 'aria-pressed': String(S.hide), onclick: () => { S.hide = !S.hide; try { localStorage.setItem('hide', S.hide ? '1' : '0'); } catch (e) { /* ignore */ } render(); } }, S.hide ? 'Show amounts' : 'Hide amounts'), btn('Theme: ' + getTheme()[0].toUpperCase() + getTheme().slice(1), cycleTheme, 'ghost'), btn(S.sync && S.sync.state === 'work' ? 'Fetching…' : 'Fetch from Gmail', () => syncGmail(false), 'primary'))),
       h('nav', { class: 'wrap tabs', role: 'tablist' }, TABS.map((t) => h('button', { class: 'tab' + (S.tab === t[0] ? ' on' : ''), role: 'tab', 'aria-selected': String(S.tab === t[0]), onclick: () => { S.tab = t[0]; S.month = null; S.cat = 'All'; S.pc = ''; S.pq = ''; S.card = 'All'; S.q = ''; S.limit = 40; render(); window.scrollTo(0, 0); } }, t[1]))));

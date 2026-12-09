@@ -2,9 +2,11 @@
 (function (root) {
   'use strict';
   const r2 = (x) => Math.round(x * 100) / 100;
+  const BANKS = ['enbd_account', 'sib_nre', 'sib_nro'];
+  const isBank = (k) => BANKS.includes(k);
   const day = (iso) => Date.parse(iso + 'T00:00:00Z') / 86400000;
 
-  const CATEGORIES = ['Groceries', 'Dining', 'Fuel', 'Transport', 'Car care', 'Travel', 'Remittance', 'Bills & subscriptions', 'Government & fees', 'Insurance', 'Shopping', 'Leisure', 'Services', 'Installments', 'Bank fees', 'Transfers', 'Cash', 'Other'];
+  const CATEGORIES = ['Groceries', 'Dining', 'Fuel', 'Transport', 'Car care', 'Travel', 'Remittance', 'Family support', 'Bills & subscriptions', 'Government & fees', 'Insurance', 'Shopping', 'Leisure', 'Services', 'Installments', 'Bank fees', 'Transfers', 'Cash', 'Other'];
   const RULES = [
     [/ASPORA/, 'Remittance'],
     [/AIR ARABIA|AIRLINE|FLYDUBAI|EMIRATES AIR|BOOKING\.COM|HOTEL|DTPC/, 'Travel'],
@@ -23,6 +25,7 @@
   function categorize(t, overrides) {
     const m = (t.merchant || t.desc || '').toUpperCase();
     if (overrides && overrides[m]) return overrides[m];
+    if (t.family) return 'Family support';
     if (t.type === 'installment') return 'Installments';
     if (t.type === 'fee') return 'Bank fees';
     if (t.type === 'transfer') return 'Transfers';
@@ -36,7 +39,7 @@
   function latestPerCard(statements) {
     const by = {};
     for (const s of statements) {
-      if (s.cardKey === 'enbd_account') continue;
+      if (isBank(s.cardKey)) continue;
       const k = s.cardKey;
       if (!by[k] || (s.period.to || '') > (by[k].period.to || '')) by[k] = s;
     }
@@ -45,24 +48,28 @@
 
   /* Match bank outflows to card payment rows. Returns {links, internalIds}. */
   function matchPayments(statements) {
-    const bank = statements.filter((s) => s.cardKey === 'enbd_account').flatMap((s) => s.txns);
+    const bank = statements.filter((s) => isBank(s.cardKey)).flatMap((s) => s.txns);
     const cardPays = [];
-    for (const s of statements) if (s.cardKey !== 'enbd_account') for (const t of s.txns) if (t.type === 'payment' && t.dir === 'C') cardPays.push({ cardKey: s.cardKey, refs: s.refs, t });
+    for (const s of statements) if (!isBank(s.cardKey)) for (const t of s.txns) if (t.type === 'payment' && t.dir === 'C') cardPays.push({ cardKey: s.cardKey, refs: s.refs, t });
     const links = [], used = new Set(), internal = new Set();
     const outs = bank.filter((t) => t.dir === 'D' && (t.type === 'card_payment' || t.type === 'transfer'));
     for (const b of outs) {
       let hit = null;
       for (const c of cardPays) {
         if (used.has(c.t.id)) continue;
-        if (Math.abs(c.t.amount - b.amount) > 0.01) continue;
+        if (Math.abs(c.t.amount - b.amount) > 0.01 || c.t.ccy !== b.ccy) continue;
         const dd = day(c.t.date) - day(b.date);
         if (dd < -3 || dd > 7) continue;
         if (b.type === 'card_payment' && b.target && !c.refs.includes(b.target)) continue;
         hit = c; break;
       }
       if (hit) { used.add(hit.t.id); links.push({ bankId: b.id, cardKey: hit.cardKey, cardTxnId: hit.t.id, amount: b.amount, date: b.date, via: b.type }); internal.add(b.id); }
+      else if (b.type === 'transfer' && b.ccy === 'INR') { // an INR bill payment whose card credit is not in the uploaded statements yet: equal to the card's total due, paid after the statement date
+        const st = Object.values(latestPerCard(statements)).find((s) => s.ccy === 'INR' && s.summary.totalDue > 0 && Math.abs(s.summary.totalDue - b.amount) <= 0.01 && b.date >= (s.summary.stmtDate || s.period.to) && day(b.date) - day(s.summary.dueDate) <= 10);
+        if (st) { links.push({ bankId: b.id, cardKey: st.cardKey, cardTxnId: null, amount: b.amount, date: b.date, via: 'transfer' }); internal.add(b.id); }
+      }
       else if (b.type === 'card_payment') {
-        const ck = Object.values(statements).find((s) => s.cardKey !== 'enbd_account' && s.refs.includes(b.target));
+        const ck = Object.values(statements).find((s) => !isBank(s.cardKey) && s.refs.includes(b.target));
         links.push({ bankId: b.id, cardKey: ck ? ck.cardKey : null, cardTxnId: null, amount: b.amount, date: b.date, via: 'card_payment', target: b.target });
         internal.add(b.id);
       }
@@ -87,6 +94,24 @@
 
   function addMonths(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 7); }
 
+  /* INR accounts, plus each Aspora credit paired by date with the AED card purchases that funded it (best effort). */
+  function indiaView(statements, rows) {
+    const accounts = ['sib_nre', 'sib_nro'].map((k) => statements.filter((s) => s.cardKey === k).sort((a, b) => (a.period.to < b.period.to ? 1 : -1))[0]).filter(Boolean)
+      .map((s) => ({ key: s.cardKey, name: s.cardName, stmt: s, closing: s.summary.closing, period: s.period, in: r2(s.txns.filter((t) => t.dir === 'C').reduce((a, t) => a + t.amount, 0)), out: r2(s.txns.filter((t) => t.dir === 'D').reduce((a, t) => a + t.amount, 0)) }));
+    const seen = {}, credits = [];
+    for (const s of statements) if (s.cardKey === 'sib_nre') for (const t of s.txns) if (t.dir === 'C' && /^(Aspora|Own remittance)$/.test(t.party || '') && !seen[t.id]) { seen[t.id] = 1; credits.push(t); }
+    credits.sort((a, b) => (a.date < b.date ? -1 : 1));
+    const buys = rows.filter((r) => r.ccy === 'AED' && r.dir === 'D' && /ASPORA/i.test(r.merchant || r.desc)).sort((a, b) => (a.date < b.date ? -1 : 1));
+    const used = new Set();
+    const pairs = credits.map((c) => {
+      const mine = buys.filter((b) => !used.has(b.id) && day(c.date) - day(b.date) >= -1 && day(c.date) - day(b.date) <= 6);
+      mine.forEach((b) => used.add(b.id));
+      const aed = r2(mine.reduce((a, b) => a + b.amount, 0));
+      return { credit: c, aed, inrPerAed: aed > 0 ? r2(c.amount / aed) : null, count: mine.length };
+    });
+    return { accounts, pairs };
+  }
+
   function build(statements, opts) {
     opts = opts || {};
     const today = opts.today, overrides = opts.overrides || {}, manual = opts.manualPaid || {};
@@ -103,11 +128,11 @@
     const rows = [];
     for (const s of statements) {
       for (const t of s.txns) {
-        const isBank = s.cardKey === 'enbd_account';
-        if (isBank && internal.has(t.id)) continue;
+        const inBank = isBank(s.cardKey);
+        if (inBank && internal.has(t.id)) continue;
         if (t.type === 'salam') continue;
         // account money out counts as spending unless it is a card payment (already in the card's own statement)
-        const bankOut = isBank && t.dir === 'D' && (t.type === 'transfer' || t.type === 'cash' || t.type === 'other');
+        const bankOut = inBank && t.dir === 'D' && (t.type === 'transfer' || t.type === 'cash' || t.type === 'other');
         const spend = (t.type === 'purchase' || t.type === 'fee' || t.type === 'installment' || bankOut);
         rows.push({ ...t, stmtId: s.id, cardName: s.cardName, category: categorize(t, overrides), spend, month: t.date.slice(0, 7) });
       }
@@ -135,11 +160,12 @@
     const commitment = r2(plans.reduce((a, p) => a + p.emi + p.fee, 0));
 
     const bank = statements.filter((s) => s.cardKey === 'enbd_account').sort((a, b) => (a.period.to < b.period.to ? 1 : -1))[0] || null;
+    const india = indiaView(statements, rows);
     const billedDue = r2(dues.filter((d) => d.ccy === 'AED').reduce((a, d) => a + d.remaining, 0));
     const aedBalance = r2(dues.filter((d) => d.ccy === 'AED').reduce((a, d) => a + (d.limit ? d.used : d.balance), 0));
-    return { dues, rows, spend, byMonth, byCat, plans, commitment, links, bank, billedDue, aedBalance, latest };
+    return { dues, rows, spend, byMonth, byCat, plans, commitment, links, bank, india, billedDue, aedBalance, latest };
   }
 
-  const api = { build, categorize, CATEGORIES, matchPayments };
+  const api = { build, categorize, CATEGORIES, matchPayments, isBank };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.TrackerAnalytics = api;
 })(typeof window !== 'undefined' ? window : globalThis);
