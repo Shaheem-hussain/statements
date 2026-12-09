@@ -393,10 +393,10 @@
     const per = txt.match(/PERIOD FROM (\d{2}-\d{2}-\d{4}) to (\d{2}-\d{2}-\d{4})/i);
     const d8 = (s) => { const [d, m, y] = s.split('-').map(Number); return iso(y, m - 1, d); };
     const signed = (a, s) => (s === 'Dr' ? -num(a) : num(a));
-    const bf = L.map((l) => l.match(/^\d{2}-\d{2}-\d{4} B\/F ([\d,]+\.\d{2}) (Cr|Dr)$/)).find(Boolean);
+    const bf = L.map((l) => l.match(/^\d{2}-\d{2}-\d{4} B\/F ([\d,]+\.\d{2})(?: (Cr|Dr))?$/)).find(Boolean); // a zero balance prints without Cr or Dr
     if (!bf) throw new Error('SIB opening balance not found');
     const opening = signed(bf[1], bf[2]);
-    const recRe = /^(\d{2})-(\d{2})-(\d{4}) (.+?) ([\d,]+\.\d{2}) ([\d,]+\.\d{2}) (Cr|Dr)$/;
+    const recRe = /^(\d{2})-(\d{2})-(\d{4}) (.+?) ([\d,]+\.\d{2}) ([\d,]+\.\d{2})(?: (Cr|Dr))?$/;
     const recs = [];
     let cur = null;
     for (const l of L) {
@@ -419,10 +419,12 @@
       let type = 'transfer', desc = m[4].slice(0, 60), party = '', acct, family = false, own = false, remit = false;
       const all = r.detail.join(' ');
       if (/^IMPS Charges/i.test(m[4])) { type = 'fee'; desc = 'IMPS charges'; }
+      else if (/^Unrecovered Account|^SMS Charges|Charge:/i.test(full)) { type = 'fee'; desc = /^Unrecovered/i.test(full) ? 'Account service charge' : m[4].slice(0, 60); }
+      else if (dir === 'C' && /^Int\.? ?Pd/i.test(m[4])) { type = 'other'; desc = 'Interest'; }
       else if (p.includes('UPI')) {
         party = (p[p.indexOf('UPI') + 3] || '').trim();
         if (/^CRED( Club)?$/i.test(party)) { party = 'CRED'; desc = 'CRED bill payment'; }
-        else { desc = (dir === 'D' ? 'UPI to ' : 'UPI from ') + (party || 'unknown'); if (party) acct = 'UPI:' + party.toUpperCase(); }
+        else { family = dir === 'D' && FAMILY.test(party); desc = family ? 'Family transfer' : (dir === 'D' ? 'UPI to ' : 'UPI from ') + (party || 'unknown'); if (party) acct = 'UPI:' + party.toUpperCase(); }
       } else if (dir === 'C' && p.includes('IMPS')) {
         const name = (p[4] || '').trim(), rda = /\/RDA/.test(full), self = SELF.test(name);
         if (/^SIBL/.test(p[0]) && self) { own = true; party = 'Own account'; desc = 'Moved from own account'; }
