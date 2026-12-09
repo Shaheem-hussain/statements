@@ -18,7 +18,7 @@
     return out;
   }
   // Statement senders only; tax invoices, notifications and on-demand copies are skipped.
-  const KEYS = 'from:(statement@emiratesnbd.com OR estatement@emiratesislamic.ae OR e-statement@americanexpress.ae OR statements@sbicard.com OR i.statement@dib.ae)'; // exact statement senders only
+  const KEYS = 'from:(statement@emiratesnbd.com OR estatement@emiratesislamic.ae OR e-statement@americanexpress.ae OR statements@sbicard.com OR i.statement@dib.ae OR alerts@sib.bank.in)'; // exact statement senders only
   const NOT = '-subject:("transfer advice" OR "booking confirmation" OR "tax invoice")'; // same sender, not statements
   const SKIP = /payit|TTadvice|SwiftMessage/i; // wallet statements are not tracked
   const DIB_LINK = /https:\/\/istatement\.dib\.ae\/DepositoryDirect\/\?ID=[^"'<>\s]+/i;
