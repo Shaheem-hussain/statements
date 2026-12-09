@@ -799,6 +799,7 @@
   document.addEventListener('DOMContentLoaded', () => {
     if (window.pdfjsLib) window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.js';
     window.PwaAuth.preload();
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.session && !S.locked && Date.now() - (Sy.meta().last || 0) > 60000) syncDrive(true); }); // pull the other device's changes when you come back
     render();
     initStore();
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
