@@ -384,7 +384,9 @@
   }
 
   /* ---------- South Indian Bank NRE / NRO ---------- */
-  const SELF = /SHAHEEM|HUSSAIN/i; // credits from your own name are remittances you sent yourself
+  const SELF = /SHAHEEM\s+HUSSA/i; // your own name: credits are remittances you sent yourself, debits are moves between your own accounts
+  const REMIT_CO = /VANCE MONEY|REAL TRANSFER|ASPORA/i; // remittance companies that pay into the NRE
+  const FAMILY = /JASHEERA/i; // names always counted as family support
   function parseSIB(L, key) {
     const txt = L.join('\n');
     const acctNo = (txt.match(/A\/C No: ?([\d*]+)/) || [])[1] || ''; // newer statements mask the middle digits
@@ -414,24 +416,32 @@
       const d0 = r.detail[0] || '', d1 = r.detail[1] || '';
       const full = m[4] + d0; // a wrapped reference number has no space at the break
       const p = full.split('/');
-      let type = 'transfer', desc = m[4].slice(0, 60), party = '', acct, family = false;
+      let type = 'transfer', desc = m[4].slice(0, 60), party = '', acct, family = false, own = false, remit = false;
+      const all = r.detail.join(' ');
       if (/^IMPS Charges/i.test(m[4])) { type = 'fee'; desc = 'IMPS charges'; }
       else if (p.includes('UPI')) {
         party = (p[p.indexOf('UPI') + 3] || '').trim();
         if (/^CRED( Club)?$/i.test(party)) { party = 'CRED'; desc = 'CRED bill payment'; }
         else { desc = (dir === 'D' ? 'UPI to ' : 'UPI from ') + (party || 'unknown'); if (party) acct = 'UPI:' + party.toUpperCase(); }
       } else if (dir === 'C' && p.includes('IMPS')) {
-        const name = (p[4] || '').trim(), rda = /RDA IM/.test(full);
-        if (rda || SELF.test(name)) { party = rda ? 'Aspora' : 'Own remittance'; desc = 'Remittance in' + (rda ? ' (Aspora)' : ''); acct = 'IN:' + party.toUpperCase(); }
-        else { party = name; desc = 'IMPS from ' + (name || 'unknown'); }
-      } else if (/^MOB\/MOB\//.test(m[4])) {
-        const ac = d0.match(/([A-Z]{4}0\w{6}#[A-Z0-9]+)#([^#]*)$/);
-        party = ((ac ? ac[2] : '') + ' ' + (/^[A-Za-z .]{1,20}$/.test(d1) ? d1 : '')).trim();
-        family = /^Family$/i.test(m[4].split('/')[3] || '');
-        desc = family ? 'Family transfer' : 'IMPS transfer';
-        if (ac) acct = ac[1];
+        const name = (p[4] || '').trim(), rda = /\/RDA/.test(full), self = SELF.test(name);
+        if (/^SIBL/.test(p[0]) && self) { own = true; party = 'Own account'; desc = 'Moved from own account'; }
+        else if (rda || self || REMIT_CO.test(name)) {
+          remit = true; party = /RDA IM/.test(full) ? 'Aspora' : /VANCE/i.test(name) ? 'Vance Money Services' : /REAL TRANSFER/i.test(name) ? 'Real Transfer' : rda ? 'Federal RDA' : 'Own remittance';
+          desc = 'Remittance in (' + party + ')'; acct = 'IN:' + party.toUpperCase();
+        } else { party = name; desc = 'IMPS from ' + (name || 'unknown'); }
+      } else if (dir === 'D' && /^MOB\/MOB\//.test(m[4])) {
+        const q = m[4].split('/'), ref = /^\d+$/.test(q[2] || '');
+        const remark = ((ref ? q[3] : q[2]) || '').trim();
+        const ac = all.match(/([A-Z]{4}0\w{6}#[A-Z0-9]+)#(.*)$/);
+        if (ac) { party = ac[2].replace(/\s+/g, ' ').trim(); acct = ac[1]; }
+        else if (!ref) party = (q.slice(3).join('/') + ' ' + d0).replace(/\s+MELAMURI.*$|\s+[A-Z]+,[A-Z]+$/, '').trim(); // an own-name transfer prints the name, then the branch
+        own = SELF.test(party) || SELF.test(q.slice(3).join('/'));
+        family = !own && (/^Family$/i.test(remark) || FAMILY.test(party));
+        desc = own ? 'Moved to own account' : family ? 'Family transfer' : 'IMPS to ' + (party || 'unknown') + (remark && !/^(Friends|IMPS)$/i.test(remark) ? ' (' + remark + ')' : '');
+        if (own) party = 'Own account';
       }
-      txns.push({ date, postDate: date, desc, amount, dir, type, balance: bal, target: null, raw: m[4], ...(party ? { party } : {}), ...(acct ? { acct } : {}), ...(family ? { family: true } : {}) });
+      txns.push({ date, postDate: date, desc, amount, dir, type, balance: bal, target: null, raw: m[4], ...(party ? { party } : {}), ...(acct ? { acct } : {}), ...(family ? { family: true } : {}), ...(own ? { own: true } : {}), ...(remit ? { remit: true } : {}) });
     }
     const closing = prev;
     const D = sum(txns.filter((t) => t.dir === 'D').map((t) => t.amount)), C = sum(txns.filter((t) => t.dir === 'C').map((t) => t.amount));

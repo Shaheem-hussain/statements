@@ -554,18 +554,19 @@
     const rows = D.rows.filter((r) => r.ccy === 'INR' && A.isBank(r.cardKey));
     if (!rows.length) return null;
     const months = Array.from(new Set(rows.map((r) => r.month))).sort().reverse();
-    const isIn = (r) => r.dir === 'C' && /^(Aspora|Own remittance)$/.test(r.party || '');
+    const isIn = (r) => r.dir === 'C' && r.remit;
     const sumOf = (f) => r2(rows.filter(f).reduce((a, r) => a + r.amount, 0));
     const line = months.map((m) => {
-      const inn = sumOf((r) => r.month === m && isIn(r)), fam = sumOf((r) => r.month === m && r.dir === 'D' && r.category === 'Family support'), oth = sumOf((r) => r.month === m && r.dir === 'D' && r.spend && r.category !== 'Family support');
-      return h('div', { class: 'tr' }, h('div', { class: 'td date' }, mlabel(m)), h('div', { class: 'td what' }, h('div', { class: 'strong' }, 'In ', amt(inn, 'INR', 'plus')), h('div', { class: 'sub' }, 'Family ' + money(fam, 'INR') + ' · other out ' + money(oth, 'INR'))), h('div', { class: 'td num' }, amt(r2(inn - fam - oth), 'INR')));
+      const inn = sumOf((r) => r.month === m && isIn(r)), fam = sumOf((r) => r.month === m && r.dir === 'D' && r.category === 'Family support'), oth = sumOf((r) => r.month === m && r.dir === 'D' && r.spend && r.category !== 'Family support'), own = sumOf((r) => r.month === m && r.dir === 'D' && r.own);
+      return h('div', { class: 'tr' }, h('div', { class: 'td date' }, mlabel(m)), h('div', { class: 'td what' }, h('div', { class: 'strong' }, 'In ', amt(inn, 'INR', 'plus')), h('div', { class: 'sub' }, 'Family ' + money(fam, 'INR') + ' · other out ' + money(oth, 'INR') + (own ? ' · moved to own accounts ' + money(own, 'INR') : ''))), h('div', { class: 'td num' }, amt(r2(inn - fam - oth), 'INR')));
     });
     const who = {};
     rows.filter((r) => r.dir === 'D' && r.category === 'Family support').forEach((r) => { const k = whoName(r) || r.merchant; who[k] = (who[k] || 0) + r.amount; });
     const people = Object.keys(who).map((k) => ({ label: k, v: r2(who[k]) })).sort((a, b) => b.v - a.v);
-    const pairs = D.india.pairs.filter((x) => x.credit.party === 'Aspora' || x.count);
+    const pairs = D.india.pairs.filter((x) => x.credit.party === 'Aspora' || x.count), mv = D.india;
     return card(h('h2', null, 'Money from Aspora and family support'), h('div', { class: 'sub' }, 'The right column is what is left after family support and other spending. A transfer counts as family support when it carries the Family remark, or when you change its category to Family support in the list below.'),
       h('div', { class: 'tbl' }, line),
+      mv.movedTotal > 0 ? h('div', { class: 'sub mt' }, 'Moved between your own accounts, not counted as spending: ' + money(mv.movedTotal, 'INR') + ' (' + money(mv.movedTracked, 'INR') + ' matched to a credit in your other SIB account, ' + money(r2(mv.movedTotal - mv.movedTracked), 'INR') + ' to an account the app does not track). Spending is counted when the money leaves the account it went to.') : null,
       people.length ? h('div', { class: 'sub mt' }, 'Family support so far: ' + people.map((x) => x.label + ' ' + money(x.v, 'INR')).join(' · ')) : null,
       pairs.length ? h('div', { class: 'sub mt' }, 'Aspora, matched to card purchases by date: ' + pairs.map((x) => dfmt(x.credit.date) + ' ' + money(x.credit.amount, 'INR') + (x.aed ? ' for AED ' + nf.format(x.aed) + ' (₹' + x.inrPerAed + ' per AED)' : ' (no card purchase found)')).join(' · ')) : null);
   }

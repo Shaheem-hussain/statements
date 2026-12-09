@@ -6,7 +6,7 @@
   const isBank = (k) => BANKS.includes(k);
   const day = (iso) => Date.parse(iso + 'T00:00:00Z') / 86400000;
 
-  const CATEGORIES = ['Groceries', 'Dining', 'Fuel', 'Transport', 'Car care', 'Travel', 'Remittance', 'Family support', 'Bills & subscriptions', 'Government & fees', 'Insurance', 'Shopping', 'Leisure', 'Services', 'Installments', 'Bank fees', 'Transfers', 'Cash', 'Other'];
+  const CATEGORIES = ['Groceries', 'Dining', 'Fuel', 'Transport', 'Car care', 'Travel', 'Remittance', 'Family support', 'Own account', 'Bills & subscriptions', 'Government & fees', 'Insurance', 'Shopping', 'Leisure', 'Services', 'Installments', 'Bank fees', 'Transfers', 'Cash', 'Other'];
   const RULES = [
     [/ASPORA/, 'Remittance'],
     [/AIR ARABIA|AIRLINE|FLYDUBAI|EMIRATES AIR|BOOKING\.COM|HOTEL|DTPC/, 'Travel'],
@@ -25,6 +25,7 @@
   function categorize(t, overrides) {
     const m = (t.merchant || t.desc || '').toUpperCase();
     if (overrides && overrides[m]) return overrides[m];
+    if (t.own) return 'Own account';
     if (t.family) return 'Family support';
     if (t.type === 'installment') return 'Installments';
     if (t.type === 'fee') return 'Bank fees';
@@ -99,7 +100,7 @@
     const accounts = ['sib_nre', 'sib_nro'].map((k) => statements.filter((s) => s.cardKey === k).sort((a, b) => (a.period.to < b.period.to ? 1 : -1))[0]).filter(Boolean)
       .map((s) => ({ key: s.cardKey, name: s.cardName, stmt: s, closing: s.summary.closing, period: s.period, in: r2(s.txns.filter((t) => t.dir === 'C').reduce((a, t) => a + t.amount, 0)), out: r2(s.txns.filter((t) => t.dir === 'D').reduce((a, t) => a + t.amount, 0)) }));
     const seen = {}, credits = [];
-    for (const s of statements) if (s.cardKey === 'sib_nre') for (const t of s.txns) if (t.dir === 'C' && /^(Aspora|Own remittance)$/.test(t.party || '') && !seen[t.id]) { seen[t.id] = 1; credits.push(t); }
+    for (const s of statements) if (s.cardKey === 'sib_nre') for (const t of s.txns) if (t.dir === 'C' && t.remit && !seen[t.id]) { seen[t.id] = 1; credits.push(t); }
     credits.sort((a, b) => (a.date < b.date ? -1 : 1));
     const buys = rows.filter((r) => r.ccy === 'AED' && r.dir === 'D' && /ASPORA/i.test(r.merchant || r.desc)).sort((a, b) => (a.date < b.date ? -1 : 1));
     const used = new Set();
@@ -109,7 +110,18 @@
       const aed = r2(mine.reduce((a, b) => a + b.amount, 0));
       return { credit: c, aed, inrPerAed: aed > 0 ? r2(c.amount / aed) : null, count: mine.length };
     });
-    return { accounts, pairs };
+    // own-account moves: a debit in one SIB account matched to an equal credit in the other, so the spending is counted once, when it leaves the second account
+    const own = [];
+    for (const s of statements) if (s.cardKey === 'sib_nre' || s.cardKey === 'sib_nro') for (const t of s.txns) if (t.own) own.push({ ...t, acctKey: s.cardKey });
+    const dedup = (a) => { const m = {}; return a.filter((t) => (m[t.id] ? false : (m[t.id] = 1))); };
+    const outs = dedup(own.filter((t) => t.dir === 'D')), ins = dedup(own.filter((t) => t.dir === 'C')), taken = new Set();
+    const moves = outs.map((o) => {
+      const hit = ins.find((i) => !taken.has(i.id) && i.acctKey !== o.acctKey && Math.abs(i.amount - o.amount) < 0.01 && Math.abs(day(i.date) - day(o.date)) <= 3);
+      if (hit) taken.add(hit.id);
+      return { out: o, to: hit ? hit.acctKey : null };
+    });
+    const movedTotal = r2(moves.reduce((a, m) => a + m.out.amount, 0)), movedTracked = r2(moves.filter((m) => m.to).reduce((a, m) => a + m.out.amount, 0));
+    return { accounts, pairs, movedTotal, movedTracked };
   }
 
   function build(statements, opts) {
@@ -132,7 +144,7 @@
         if (inBank && internal.has(t.id)) continue;
         if (t.type === 'salam') continue;
         // account money out counts as spending unless it is a card payment (already in the card's own statement)
-        const bankOut = inBank && t.dir === 'D' && (t.type === 'transfer' || t.type === 'cash' || t.type === 'other');
+        const bankOut = inBank && !t.own && t.dir === 'D' && (t.type === 'transfer' || t.type === 'cash' || t.type === 'other');
         const spend = (t.type === 'purchase' || t.type === 'fee' || t.type === 'installment' || bankOut);
         rows.push({ ...t, stmtId: s.id, cardName: s.cardName, category: categorize(t, overrides), spend, month: t.date.slice(0, 7) });
       }
