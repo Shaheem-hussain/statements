@@ -413,7 +413,7 @@
     return (genDate(s) || '').slice(0, 7);
   }
   /* ---------- debugging: Gmail search for one card and month, and the last scan's log ---------- */
-  const SENDERS = { enbd_noon: 'emiratesnbd OR enbd', enbd_lulu: 'emiratesnbd OR enbd', enbd_account: 'emiratesnbd OR enbd', ei: 'emiratesislamic', dib: 'dib.ae OR dubaiislamic', amex: 'americanexpress OR aexp', sbi: 'sbicard', sib_nre: 'alerts@sib.bank.in', sib_nro: 'alerts@sib.bank.in' };
+  const SENDERS = { enbd_noon: 'emiratesnbd OR enbd', enbd_lulu: 'emiratesnbd OR enbd', enbd_account: 'emiratesnbd OR enbd', ei: 'emiratesislamic', dib: 'dib.ae OR dubaiislamic', amex: 'americanexpress OR aexp', sbi: 'sbicard', sib_nre: 'alerts@sib.bank.in OR alerts@sib.co.in', sib_nro: 'alerts@sib.bank.in OR alerts@sib.co.in' };
   const gd = (d) => d.getUTCFullYear() + '/' + (d.getUTCMonth() + 1) + '/' + d.getUTCDate();
   async function probeMonth(card, m) {
     const y = +m.slice(0, 4), mo = +m.slice(5, 7) - 1;
