@@ -427,7 +427,7 @@
         const name = (p[4] || '').trim(), rda = /\/RDA/.test(full), self = SELF.test(name);
         if (/^SIBL/.test(p[0]) && self) { own = true; party = 'Own account'; desc = 'Moved from own account'; }
         else if (rda || self || REMIT_CO.test(name)) {
-          remit = true; party = /RDA IM/.test(full) ? 'Aspora' : /VANCE/i.test(name) ? 'Vance Money Services' : /REAL TRANSFER/i.test(name) ? 'Real Transfer' : rda ? 'Federal RDA' : 'Own remittance';
+          remit = true; party = /RDA IM/.test(full) || /VANCE/i.test(name) ? 'Aspora' : /REAL TRANSFER/i.test(name) ? 'Real Transfer' : rda ? 'Federal RDA' : 'Own remittance';
           desc = 'Remittance in (' + party + ')'; acct = 'IN:' + party.toUpperCase();
         } else { party = name; desc = 'IMPS from ' + (name || 'unknown'); }
       } else if (dir === 'D' && /^MOB\/MOB\//.test(m[4])) {
