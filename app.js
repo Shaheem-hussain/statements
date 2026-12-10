@@ -336,7 +336,7 @@
       h('div', { class: 'td cat' }, h('select', { 'aria-label': 'Category for ' + r.merchant, onchange: (e) => { S.overrides[(r.merchant || '').toUpperCase()] = e.target.value; save('rules', { map: S.overrides }); render(); } }, A.CATEGORIES.map((c) => h('option', { value: c, selected: c === r.category }, c)))),
       h('div', { class: 'td num' }, amt(r.dir === 'D' ? r.amount : -r.amount, ccy)))));
     return h('div', { class: 'stack' },
-      card(chips, range, filters, h('div', { class: 'row between mt' }, h('div', null, h('div', { class: 'k' }, (hasRange ? (S.from ? dfmt(S.from, true) : 'Start') + ' to ' + (S.to ? dfmt(S.to, true) : 'today') : S.month ? mlabel(S.month) : 'All months') + (S.cat !== 'All' ? ' · ' + S.cat : '')), h('div', { class: 'big' }, amt(total, ccy))), h('div', { class: 'k' }, f.length + ' transactions'))),
+      card(chips, range, filters, h('div', { class: 'row between mt' }, h('div', null, h('div', { class: 'k' }, (hasRange ? (S.from ? dfmt(S.from, true) : 'Start') + ' to ' + (S.to ? dfmt(S.to, true) : 'today') : S.month ? mlabel(S.month) : 'All months') + (S.cat !== 'All' ? ' · ' + S.cat : '')), h('div', { class: 'big' }, amt(total, ccy))), h('div', { class: 'k' }, f.length + ' transactions', !cardKeys ? h('div', { class: 'mt' }, btn(S.month ? 'Download ' + mlabel(S.month, true) + ' report' : 'Download full report', () => downloadReport(D, S.month))) : null))),
       flow,
       hasRange && ct.length ? card(h('div', { class: 'k' }, 'Most spent on'), h('div', { class: 'big' }, ct[0].cat), h('div', { class: 'sub' }, money(ct[0].v, ccy) + ' of ' + money(total, ccy) + ' (' + Math.round((ct[0].v / Math.max(total, 1)) * 100) + '%)' + (top.length ? ' · biggest merchant ' + top[0].label + ', ' + money(top[0].v, ccy) : ''))) : null,
       ct.length ? card(h('div', { class: 'row between' }, h('h2', null, 'By category'), pc ? btn('Show all categories', () => { S.pc = ''; S.pq = ''; render(); }, 'link') : h('span', { class: 'sub' }, 'Tap a category to see its transactions')), hbars(ct.map((c) => ({ label: c.cat, v: c.v })), ccy, ct.reduce((a, c) => a + c.v, 0), pickCat, pc)) : null,
@@ -360,6 +360,14 @@
       if (v.trim()) S.names[nameKey(t)] = v.trim(); else delete S.names[nameKey(t)];
       save('names', { map: S.names }); render();
     }, 'link'));
+  }
+  function downloadReport(D, month) {
+    const html = window.PwaReport.document({ D, statements: S.statements, names: S.names, overrides: S.overrides }, month);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+    a.download = 'spending-report-' + (month || 'all') + '.html';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
   function toTxns() { setTimeout(() => { const e = document.getElementById('txns'); if (e) e.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 60); }
   function vSpending(D) { if (!S.statements.length) return emptyState(); S._ccy = 'AED'; return spendingView(D, 'AED', null); }

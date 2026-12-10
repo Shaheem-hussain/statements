@@ -18,7 +18,7 @@
     return el('table', { class: 'rt ' + (cls || '') }, el('thead', null, el('tr', null, head.map((x) => el('th', null, x)))),
       el('tbody', null, rows.map((r) => el('tr', null, r.map((c, i) => el('td', { class: typeof c === 'number' || /^[-₹\d,.]+$/.test(String(c)) ? 'n' : '' }, c))))));
   }
-  const sec = (title, note) => el('h2', null, title, note ? el('span', { class: 'rn' }, note) : null);
+  const sec = (title, note, brk) => el('h2', brk ? { class: 'pb' } : null, title, note ? el('span', { class: 'rn' }, note) : null);
 
   function months(rows, n) {
     const last = rows.reduce((a, r) => (r.date.slice(0, 7) > a ? r.date.slice(0, 7) : a), '0000-00');
@@ -28,10 +28,11 @@
   }
 
   // ctx: { D, statements, overrides, names, categorize, today }
-  function build(ctx, n) {
+  function build(ctx, n, only) { // only: a list of months to cover instead of the last n
+    if (only) n = only.length;
     const { D, statements } = ctx;
     const all = D.rows;
-    const ms = months(all, n), first = ms[0], lastM = ms[ms.length - 1];
+    const ms = only || months(all, n), first = ms[0], lastM = ms[ms.length - 1];
     const inWin = (iso) => iso.slice(0, 7) >= first && iso.slice(0, 7) <= lastM;
     const rows = all.filter((r) => inWin(r.date));
     const counted = new Set(rows.filter((r) => r.spend).map((r) => r.id));
@@ -39,7 +40,7 @@
     const sgn = (r) => (r.dir === 'D' ? r.amount : -r.amount);
 
     root.append(el('h1', null, 'Personal spending report'),
-      el('p', { class: 'rn' }, ml(first) + ' to ' + ml(lastM) + ' (' + n + ' months). Amounts in AED unless marked ₹ (SBI card, rupees). Generated from bank and card statements; every figure below comes from the statements, nothing is estimated.'));
+      el('p', { class: 'rn' }, (n > 1 ? ml(first) + ' to ' + ml(lastM) + ' (' + n + ' months)' : ml(first)) + '. Amounts in AED unless marked ₹ (SBI card, rupees). Generated from bank and card statements; every figure below comes from the statements, nothing is estimated.'));
 
     // How to read
     root.append(sec('How to read this report'), el('ul', null,
@@ -69,14 +70,14 @@
     const cats = {}; aed.filter((r) => r.spend).forEach((r) => { const c = cats[r.category] = cats[r.category] || { v: 0, n: 0, by: {} }; c.v += sgn(r); c.n++; c.by[r.month] = (c.by[r.month] || 0) + sgn(r); });
     const total = r2(Object.values(cats).reduce((a, c) => a + c.v, 0));
     const cl = Object.keys(cats).sort((a, b) => cats[b].v - cats[a].v);
-    root.append(sec('Spending by category (AED)', 'Total ' + fm(total)), table(['Category', 'Total', '% of spend', 'Count'].concat(ms.map(ml)),
+    root.append(sec('Spending by category (AED)', 'Total ' + fm(total), true), table(['Category', 'Total', '% of spend', 'Count'].concat(ms.map(ml)),
       cl.map((c) => [c, fm(r2(cats[c].v)), (total ? Math.round((cats[c].v / total) * 100) : 0) + '%', cats[c].n].concat(ms.map((m) => fm(r2(cats[c].by[m] || 0)))))));
 
     // Merchants and people
     const who = (r) => (r.cardKey === 'enbd_account' && (r.type === 'transfer' || r.type === 'income') && (ctx.names[r.acct ? 'a:' + r.acct : 't:' + r.id] || r.party)) || r.merchant || r.desc;
     const mer = {}; aed.filter((r) => r.spend).forEach((r) => { const k = who(r), x = mer[k] = mer[k] || { v: 0, n: 0, m: {}, c: r.category }; x.v += sgn(r); x.n++; x.m[r.month] = 1; });
     const ml15 = Object.keys(mer).sort((a, b) => mer[b].v - mer[a].v).slice(0, 20);
-    root.append(sec('Biggest merchants and people (AED)'), table(['Merchant or person', 'Total', 'Transactions', 'Months seen', 'Category'], ml15.map((k) => [k, fm(r2(mer[k].v)), mer[k].n, Object.keys(mer[k].m).length, mer[k].c])));
+    root.append(sec('Biggest merchants and people (AED)', null, true), table(['Merchant or person', 'Total', 'Transactions', 'Months seen', 'Category'], ml15.map((k) => [k, fm(r2(mer[k].v)), mer[k].n, Object.keys(mer[k].m).length, mer[k].c])));
     const rec = Object.keys(mer).filter((k) => Object.keys(mer[k].m).length >= 3 && mer[k].v > 0).sort((a, b) => mer[b].v - mer[a].v).slice(0, 20);
     if (rec.length) root.append(sec('Recurring (seen in 3 or more months)', 'candidates for subscriptions and habits'), table(['Merchant or person', 'Total', 'Average per month seen', 'Months'], rec.map((k) => { const mm = Object.keys(mer[k].m).length; return [k, fm(r2(mer[k].v)), fm(r2(mer[k].v / mm)), mm]; })));
 
@@ -87,7 +88,7 @@
 
     // Cards and commitments
     const cards = D.dues.map((d) => [d.name, dmy(d.stmtDate), fm(d.totalDue, d.ccy), fm(d.minDue || 0, d.ccy), d.limit ? fm(d.limit, d.ccy) : '', d.limit ? Math.round(d.utilization * 100) + '%' : '']);
-    root.append(sec('Cards: latest statement', 'balances and credit use'), table(['Card', 'Statement date', 'Total due', 'Minimum due', 'Limit', 'Limit used'], cards));
+    root.append(sec('Cards: latest statement', 'balances and credit use', true), table(['Card', 'Statement date', 'Total due', 'Minimum due', 'Limit', 'Limit used'], cards));
     if (D.plans.length) root.append(sec('Installment plans', 'commitments still running'), table(['Card', 'Plan', 'Monthly', 'Payments left', 'Left to pay', 'Ends'], D.plans.map((p) => [p.card, p.label + ' (' + p.k + '/' + p.n + ')', fm(p.emi + p.fee, p.ccy), p.left, fm(p.paymentsLeft, p.ccy), p.endMonth])));
 
     // Ledger
@@ -97,9 +98,16 @@
     statements.filter((s) => s.cardKey === 'enbd_account').forEach((s) => s.txns.forEach((t) => { if (inWin(t.date) && !all.some((r) => r.id === t.id)) extra.push({ ...t, cardName: s.cardName, ccy: 'AED', category: 'Card payment', spend: false, month: t.date.slice(0, 7) }); }));
     const head = ['Date', 'Card / account', 'Description as on the statement', 'Amount', 'Dr/Cr', 'Type', 'App category', 'Counted as spend'];
     const led = (list) => list.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).map(ledgerRow);
-    root.append(sec('Full transaction ledger, AED', 'every transaction in the period, oldest first'), table(head, led(aed.concat(extra)), 'ledger'));
-    if (inr.length) root.append(sec('Full transaction ledger, SBI card (₹)', 'rupees, tracked separately'), table(head, led(inr), 'ledger'));
+    root.append(sec('Full transaction ledger, AED', 'every transaction in the period, oldest first', true), table(head, led(aed.concat(extra)), 'ledger'));
+    if (inr.length) root.append(sec('Full transaction ledger, SBI card (₹)', 'rupees, tracked separately', true), table(head, led(inr), 'ledger'));
     return root;
   }
-  window.PwaReport = { build };
+  const CSS = 'body{margin:0;background:#fff}.rpt{font:13px/1.45 Arial,Helvetica,sans-serif;color:#111;max-width:1100px;margin:0 auto;padding:20px}.rpt h1{font-size:22px;margin:0 0 4px}.rpt h2{font-size:15px;margin:22px 0 6px;border-bottom:2px solid #1757ac;padding-bottom:3px;color:#1757ac}.rpt .rn{font-weight:400;color:#555;font-size:12px;margin-left:8px}.rpt p.rn{margin:0 0 8px}.rpt ul{margin:4px 0 0 18px;padding:0}.rpt table.rt{width:100%;border-collapse:collapse;font-size:11.5px;margin:4px 0}.rpt .rt th{background:#eef2f8;text-align:left;padding:4px 6px;border:1px solid #cfd8e6}.rpt .rt td{padding:3px 6px;border:1px solid #dfe5ee;vertical-align:top}.rpt .rt td.n{text-align:right;white-space:nowrap}.rpt .ledger{font-size:10px}.rpt .ledger td:nth-child(3){word-break:break-word}.rpt thead{display:table-header-group}.rpt tr{page-break-inside:avoid}@media print{.rpt{padding:0;max-width:none}.rpt h2.pb{page-break-before:always;margin-top:0}@page{size:A4 landscape;margin:12mm}}';
+  // A standalone, print-ready HTML document for one month or, with no month, every month on file.
+  function document_(ctx, month) {
+    const ms = month ? [month] : months(ctx.D.rows, 120).filter((m) => ctx.D.rows.some((r) => r.date.slice(0, 7) === m));
+    const body = build(ctx, ms.length, ms).outerHTML;
+    return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Spending report ' + (month ? ml(month) : 'all months') + '</title><style>' + CSS + '</style></head><body>' + body + '</body></html>';
+  }
+  window.PwaReport = { build, document: document_ };
 })();
