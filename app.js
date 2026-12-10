@@ -372,15 +372,22 @@
   function toTxns() { setTimeout(() => { const e = document.getElementById('txns'); if (e) e.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 60); }
   function vSpending(D) { if (!S.statements.length) return emptyState(); S._ccy = 'AED'; return spendingView(D, 'AED', null); }
 
+  // Cash-on-EMI plans: repayments are not spending. Plan numbers are stored with the category rules, so they sync but are never in the code.
+  function loanCard() {
+    const refs = Object.keys(S.overrides).filter((k) => k.startsWith('#LOAN:')).map((k) => k.slice(6));
+    const add = () => { const v = (window.prompt('Plan reference number of a cash-on-EMI loan (the number after "reference no." on the statement)', '') || '').trim(); if (!/^\d{4,}$/.test(v)) return; S.overrides['#LOAN:' + v] = 'loan'; save('rules', { map: S.overrides }); render(); };
+    return card(h('h2', null, 'Cash-on-EMI loans'), h('div', { class: 'sub' }, 'A cash-on-EMI (COCEMI) puts cash in your account, so paying it back is not new spending. Those are found automatically; add a plan number here for older ones whose booking is not in your statements. Fees and interest still count.'),
+      refs.map((r) => h('div', { class: 'row between' }, h('span', null, 'Plan ' + r), btn('Remove', () => { delete S.overrides['#LOAN:' + r]; save('rules', { map: S.overrides }); render(); }, 'link'))), btn('Add plan number', add, 'link'));
+  }
   function vPlans(D) {
-    if (!D.plans.length) return card(h('h2', null, 'No installment plans found'), h('p', { class: 'sub' }, 'Plans appear once a statement with an EMI or EPP line is uploaded.'));
+    if (!D.plans.length) return h('div', { class: 'stack' }, card(h('h2', null, 'No installment plans found'), h('p', { class: 'sub' }, 'Plans appear once a statement with an EMI or EPP line is uploaded.')), loanCard());
     const remaining = r2(D.plans.reduce((a, p) => a + p.paymentsLeft, 0));
     const top = card(h('div', { class: 'grid3' }, stat('Each month', amt(D.commitment, 'AED'), 'EMIs plus the DIB EMI fee'), stat('Still to pay', amt(remaining, 'AED'), 'sum of the payments left'), stat('Last payment', mlabel(D.plans.map((p) => p.endMonth).sort().pop()))));
     const list = D.plans.map((p) => card(
       h('div', { class: 'row between' }, h('div', { class: 'li-main' }, cardDot(p.cardKey), h('div', null, h('h3', null, p.card + ' · ' + p.label), h('div', { class: 'sub' }, p.original ? 'Original ' + money(p.original, p.ccy) : ''))), h('div', { class: 'strong' }, 'Payment ' + p.k + ' of ' + p.n)),
       h('div', { class: 'meter' }, h('span', { style: 'width:' + Math.round((p.k / p.n) * 100) + '%' })),
       h('div', { class: 'grid3' }, stat('Monthly', amt(p.emi + p.fee, p.ccy), p.fee ? 'includes ' + money(p.fee, p.ccy) + ' fee' : null), stat('Payments left', p.left + ' × ' + money(p.emi, p.ccy), 'ends ' + mlabel(p.endMonth)), stat('Principal left', amt(p.remaining, p.ccy), p.cardKey === 'dib' ? 'worked out from your limit' : null))));
-    return h('div', { class: 'stack' }, top, h('div', { class: 'grid2' }, list));
+    return h('div', { class: 'stack' }, top, h('div', { class: 'grid2' }, list), loanCard());
   }
 
   // Builds a text report of a failed reconciliation; long digit runs are masked.

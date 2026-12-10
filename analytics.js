@@ -137,6 +137,14 @@
     }).sort((a, b) => (a.due < b.due ? -1 : 1));
 
     /* all spending rows */
+    // Cash-on-EMI is a loan: its proceeds are not income and its repayments are not spending (the cash is counted when it leaves the account).
+    const refOf = (d) => (String(d).match(/reference no\. (\d+)/) || [])[1];
+    const loanRefs = new Set(Object.keys(overrides).filter((k) => k.startsWith('#LOAN:')).map((k) => k.slice(6))); // plan numbers the owner marked as loans
+    for (const s of statements) {
+      const co = s.txns.filter((t) => /COCEMI/i.test(t.desc) && t.dir === 'D');
+      s.txns.forEach((t) => { if (t.dir === 'C' && /EPP Booking/i.test(t.desc) && refOf(t.desc) && co.some((c) => c.date === t.date && Math.abs(c.amount - t.amount) < 0.01)) loanRefs.add(refOf(t.desc)); });
+    }
+    const isDebt = (t) => !isBank(t.cardKey || '') && (/COCEMI/i.test(t.desc) || (/EPP (Booking|Installment)|Early Settlement/i.test(t.desc) && loanRefs.has(refOf(t.desc))));
     const rows = [];
     for (const s of statements) {
       for (const t of s.txns) {
@@ -145,8 +153,9 @@
         if (t.type === 'salam') continue;
         // account money out counts as spending unless it is a card payment (already in the card's own statement)
         const bankOut = inBank && !t.own && t.dir === 'D' && (t.type === 'transfer' || t.type === 'cash' || t.type === 'other');
-        const spend = (t.type === 'purchase' || t.type === 'fee' || t.type === 'installment' || bankOut);
-        rows.push({ ...t, stmtId: s.id, cardName: s.cardName, category: categorize(t, overrides), spend, month: t.date.slice(0, 7) });
+        const debt = isDebt({ ...t, cardKey: s.cardKey });
+        const spend = !debt && (t.type === 'purchase' || t.type === 'fee' || t.type === 'installment' || bankOut);
+        rows.push({ ...t, stmtId: s.id, cardName: s.cardName, category: debt ? 'Loan repayment' : categorize(t, overrides), spend, debt, month: t.date.slice(0, 7) });
       }
     }
     rows.sort((a, b) => (a.date < b.date ? 1 : -1));
