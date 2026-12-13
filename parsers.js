@@ -102,6 +102,7 @@
     if (/Credit Card Statement/i.test(txt) && /noon One/i.test(txt)) return 'enbd_noon';
     if (/Credit Card Statement/i.test(txt) && /LuLu/i.test(txt)) return 'enbd_lulu';
     if (/BROUGHT FORWARD/i.test(txt) && /Statement of Account/i.test(txt)) return 'enbd_account';
+    if (/^\d{2}\/\d{2}\/\d{4} BROUGHT FORWARD/m.test(txt) && /Statement Details/.test(txt) && /Emirates NBD/i.test(txt)) return 'enbd_account'; // newer e-statement layout
     return null;
   }
 
@@ -317,21 +318,80 @@
     }
     return { party: party.replace(/\s+/g, ' ').trim().slice(0, 60), acct };
   }
+  // Newer ENBD e-statement: a record's details wrap above and below its "dd/mm/yyyy [text] debit-or-credit balance Cr" line.
+  const V2START = /^(MOBILE BANKING TRANSFER|IP[PI] |RMA |CARD NO|Salary|INWARD|TELEGRAPHIC|SERVICE|CHEQUE|ATM|SWITCH|VALUE ADDED|CHARGE|CC NO)/i;
+  const V2DATE = /^(\d{2})\/(\d{2})\/(\d{4})(?: (.*?))? ([\d,]+\.\d{2}) ([\d,]+\.\d{2}) ?(Cr|Dr)$/;
+  const V2BF = /^(\d{2})\/(\d{2})\/(\d{4}) BROUGHT FORWARD ([\d,]+\.\d{2}) ?(Cr|Dr)$/;
+  const MONS = Object.keys(MON);
+  function collectV2(L) {
+    const pages = []; let cur = null;
+    for (const l of L) { if (/^Page \d+ of \d+/.test(l)) { cur = []; pages.push(cur); } else if (cur) cur.push(l); }
+    let bf = null; const recs = [];
+    for (const pg of pages) {
+      const h = pg.findIndex((l) => /^Date Details Debit Credit Balance/.test(l));
+      if (h < 0) continue;
+      let body = pg.slice(h + 1); const end = body.findIndex((l) => /[؀-ۿﭐ-﷿ﹰ-﻿]/.test(l)); if (end >= 0) body = body.slice(0, end);
+      const idx = []; body.forEach((l, i) => { if (V2DATE.test(l) || V2BF.test(l)) idx.push(i); });
+      const pre = idx.map(() => []), post = idx.map(() => []);
+      if (idx.length) {
+        body.slice(0, idx[0]).forEach((l) => pre[0].push(l));
+        idx.forEach((a, k) => {
+          const seg = body.slice(a + 1, k + 1 < idx.length ? idx[k + 1] : body.length);
+          let cut = seg.findIndex((l) => V2START.test(l)); if (k + 1 >= idx.length || cut < 0) cut = k + 1 >= idx.length ? seg.length : seg.length; // text after the last record of a page belongs to it
+          if (k + 1 < idx.length) { const c = seg.findIndex((l) => V2START.test(l)); cut = c < 0 ? seg.length : c; }
+          post[k] = seg.slice(0, cut);
+          if (k + 1 < idx.length) pre[k + 1] = seg.slice(cut);
+        });
+      }
+      idx.forEach((a, k) => {
+        const b = body[a].match(V2BF);
+        if (b) { if (!bf) bf = [null, b[1], MONS[+b[2] - 1], b[3].slice(2), b[4], b[5]]; return; }
+        const m = body[a].match(V2DATE);
+        const kind = m[4] || pre[k][0] || '', detail = (m[4] ? pre[k] : pre[k].slice(1)).concat(post[k]);
+        recs.push({ m: [null, m[1], MONS[+m[2] - 1], m[3].slice(2), kind, m[5], m[6], m[7]], detail });
+      });
+    }
+    return { bf, recs };
+  }
+  function typeV2(kind, detail, dir) {
+    const d = detail.join(' ');
+    let m;
+    if ((m = kind.match(/^CC NO\.-\d+X+(\d{4})/))) return { type: 'card_payment', desc: 'Card payment ' + m[1], target: m[1] };
+    if (/^Salary/i.test(kind)) return { type: 'income', desc: 'Salary' };
+    if (/^CARD NO/i.test(kind)) return { type: 'purchase', desc: kind.replace(/^CARD NO\.\S+\s+/i, '').replace(/:[A-Z]{2}\b.*$/, '').trim() || kind };
+    if (/^RMA /.test(kind)) return { type: 'transfer', desc: 'Telegraphic transfer - ' + [kind].concat(detail).join(' | ').slice(0, 80) };
+    if ((m = kind.match(/^MOBILE BANKING TRANSFER (FROM|TO)\s*(.*)$/i))) {
+      const acct = ((kind + ' ' + d).match(/AE\d{2}\*+\d{4}/) || [])[0];
+      const remark = d.replace(/AE\d{2}\*+\d{4}/g, '').replace(/RefNo:-\s*[0-9A-F]*/i, '').replace(/^\s*[0-9A-F]{12}\s+/, '').trim();
+      const from = /FROM/i.test(m[1]), name = from ? m[2].trim() : remark;
+      return { type: 'transfer', desc: 'Mobile transfer ' + (from ? 'from ' + name : 'to ' + (acct || '') + (remark ? ' - ' + remark : '')), party: name.slice(0, 60), acct };
+    }
+    if ((m = kind.match(/^IP[PI] \S+ \S+ AED [\d.,]+ ?(.*)$/))) {
+      const party = (m[1] + ' ' + d).replace(/\s+/g, ' ').trim().slice(0, 60);
+      return { type: 'transfer', desc: 'Instant payment ' + (dir === 'D' ? 'to ' : 'from ') + party, party, acct: (kind.match(/\b\d{2}\*{3}\d{4}\b/) || [])[0] };
+    }
+    if (/SERVICE CHG|CHGS|CHARGE|VALUE ADDED TAX|CHEQUE BOOK/i.test(kind)) return { type: 'fee', desc: kind };
+    if (/WDL|WITHDRAWAL/i.test(kind) && dir === 'D') return { type: 'cash', desc: 'Cash withdrawal' + (d ? ' - ' + d.slice(0, 60) : '') };
+    return { type: 'other', desc: (kind + (d ? ' - ' + d : '')).slice(0, 80) };
+  }
   function parseBank(L) {
     const txt = L.join('\n');
-    const iban = (txt.match(/AE\d{2} (?:\d{4} ){4}\d{3}/) || [''])[0];
-    const per = txt.match(/(\d{2}\/\d{2}\/\d{4}) - (\d{2}\/\d{2}\/\d{4})/) || txt.match(/From (\d{2}\/\d{2}\/\d{4}) to (\d{2}\/\d{2}\/\d{4})/);
-    const sdm = txt.match(/Statement Date: (\d{1,2}) ([A-Za-z]{3})[A-Za-z]*,? (\d{4})/);
-    const bf = L.map((l) => l.match(new RegExp('^(\\d{2})([A-Z]{3})(\\d{2}) BROUGHT FORWARD ' + AMT + '(Cr|Dr)$'))).find(Boolean);
+    const V2 = /^\d{2}\/\d{2}\/\d{4} BROUGHT FORWARD/m.test(txt) && /Statement Details/.test(txt);
+    const iban = (txt.match(/AE\d{2} (?:\d{4} ){4}\d{3}/) || txt.match(/AE\d{2}\*+\d{4}/) || [''])[0];
+    const p2 = V2 && txt.match(/Statement period (\d{2})\D(\d{2})\D(\d{4}) to (\d{2})\D(\d{2})\D(\d{4})/);
+    const per = p2 ? [null, p2[1] + '/' + p2[2] + '/' + p2[3], p2[4] + '/' + p2[5] + '/' + p2[6]] : txt.match(/(\d{2}\/\d{2}\/\d{4}) - (\d{2}\/\d{2}\/\d{4})/) || txt.match(/From (\d{2}\/\d{2}\/\d{4}) to (\d{2}\/\d{2}\/\d{4})/);
+    const sdm = txt.match(/Statement Date: (\d{1,2}) ([A-Za-z]{3})[A-Za-z]*,? (\d{4})/), sd2 = V2 && txt.match(/Statement Date: (\d{2}\/\d{2}\/\d{4})/);
+    const v2 = V2 ? collectV2(L) : null;
+    const bf = v2 ? v2.bf : L.map((l) => l.match(new RegExp('^(\\d{2})([A-Z]{3})(\\d{2}) BROUGHT FORWARD ' + AMT + '(Cr|Dr)$'))).find(Boolean);
     const signed = (a, s) => (s === 'Dr' ? -num(a) : num(a));
     let prev = signed(bf[4], bf[5]);
     const opening = prev;
     const recRe = new RegExp('^(\\d{2})([A-Z]{3})(\\d{2}) (.+?) ' + AMT + ' ' + AMT + '(Cr|Dr)$');
-    const recs = [];
+    const recs = v2 ? v2.recs : [];
     // Two layouts: amounts on the first line (current), or on the last line of the record (older, one page per day).
     const startRe = /^(\d{2})([A-Z]{3})(\d{2}) (.+)$/, tailRe = /(?:^|\s)([\d,]+\.\d{2}) ([\d,]+\.\d{2})(Cr|Dr)$/;
     let cur = null, pend = null;
-    for (const l of L) {
+    for (const l of (v2 ? [] : L)) {
       if (/BROUGHT FORWARD|CARRIED FORWARD/i.test(l)) { cur = null; pend = null; continue; }
       const m = l.match(recRe);
       if (m && m[2] in MON) { cur = { m, detail: [] }; recs.push(cur); pend = null; continue; }
@@ -358,7 +418,9 @@
       const kind = m[4], d = r.detail.join(' | ');
       const date = iso(2000 + +m[3], MON[m[2]], +m[1]);
       let type = 'other', desc = kind, target = null;
-      if (/CREDIT CARD PAYMENT/.test(kind)) { type = 'card_payment'; const c = d.match(/CC NO\.-\d{4}-\dX+-X+-(\d{4})/) || d.match(/(\d{4})\s*$/); target = c ? c[1] : null; desc = 'Card payment ' + (target || ''); }
+      let w2 = null;
+      if (v2) { w2 = typeV2(kind, r.detail, dir); type = w2.type; desc = w2.desc; target = w2.target || null; }
+      else if (/CREDIT CARD PAYMENT/.test(kind)) { type = 'card_payment'; const c = d.match(/CC NO\.-\d{4}-\dX+-X+-(\d{4})/) || d.match(/(\d{4})\s*$/); target = c ? c[1] : null; desc = 'Card payment ' + (target || ''); }
       else if (/POS-PURCHASE/.test(kind)) { type = 'purchase'; const mm = r.detail.find((x, i) => /^CARD NO/.test(r.detail[i - 1] || '')); desc = mm ? mm.replace(/:AE$/, '') : kind; }
       else if (/SALARY/.test(kind)) { type = 'income'; desc = 'Salary'; }
       else if (/TELEGRAPHIC/.test(kind)) { type = 'transfer'; desc = 'Telegraphic transfer' + (d ? ' - ' + d.slice(0, 80) : ''); }
@@ -368,7 +430,7 @@
       else if (/TRANSFER|REMITTANCE|IPI|IPP/.test(kind)) { type = 'transfer'; desc = kind + (d ? ' - ' + d.slice(0, 80) : ''); }
       else if (/CHEQUE BOOK|VALUE ADDED TAX|CHARGE/.test(kind)) { type = 'fee'; desc = kind.replace(/ FOR$/, ''); }
       else if (dir === 'D') desc = kind + (d ? ' - ' + d.slice(0, 80) : '');
-      const w = type === 'transfer' || type === 'income' ? who(kind, r.detail) : {};
+      const w = type === 'transfer' || type === 'income' ? (v2 ? { party: w2.party, acct: w2.acct } : who(kind, r.detail)) : {};
       txns.push({ date, postDate: date, desc, amount, dir, type, balance: bal, target, raw: kind, ...(w.party ? { party: w.party } : {}), ...(w.acct ? { acct: w.acct } : {}) });
     }
     const closing = prev;
@@ -379,7 +441,7 @@
     ];
     const lastDate = txns.length ? txns[txns.length - 1].date : null;
     const pFrom = per ? dmy(per[1]) : (txns[0] ? txns[0].date : null), pTo = per ? dmy(per[2]) : lastDate;
-    const summary = { opening, closing, balance: closing, available: closing, stmtDate: sdm ? dMonY(sdm[1], sdm[2], sdm[3]) : pTo };
+    const summary = { opening, closing, balance: closing, available: closing, stmtDate: sd2 ? dmy(sd2[1]) : sdm ? dMonY(sdm[1], sdm[2], sdm[3]) : pTo };
     return { cardKey: 'enbd_account', last4: iban.slice(-3), refs: [], iban, period: { from: pFrom, to: pTo }, summary, txns, plans: [], checks };
   }
 
