@@ -145,9 +145,11 @@
       s.txns.forEach((t) => { if (t.dir === 'C' && /EPP Booking/i.test(t.desc) && refOf(t.desc) && co.some((c) => c.date === t.date && Math.abs(c.amount - t.amount) < 0.01)) loanRefs.add(refOf(t.desc)); });
     }
     const isDebt = (t) => !isBank(t.cardKey || '') && (/COCEMI/i.test(t.desc) || (/EPP (Booking|Installment)|Early Settlement/i.test(t.desc) && loanRefs.has(refOf(t.desc))));
-    const rows = [];
+    const rows = [], taken = new Set(); // a transaction in two overlapping statements counts once
     for (const s of statements) {
       for (const t of s.txns) {
+        if (taken.has(t.id)) continue;
+        taken.add(t.id);
         const inBank = isBank(s.cardKey);
         if (inBank && internal.has(t.id)) continue;
         if (t.type === 'salam') continue;
