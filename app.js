@@ -310,7 +310,7 @@
     let flow = null; // ENBD account money in and out for the chosen month or dates (all of it, including card payments)
     if (!cardKeys) {
       const seenIds = {}, bt = [];
-      S.statements.filter((x) => x.cardKey === 'enbd_account').forEach((x) => x.txns.forEach((t) => { if (!seenIds[t.id]) { seenIds[t.id] = 1; bt.push(t); } }));
+      D.statements.filter((x) => x.cardKey === 'enbd_account').forEach((x) => x.txns.forEach((t) => { if (!seenIds[t.id]) { seenIds[t.id] = 1; bt.push(t); } }));
       const inP = bt.filter((t) => (!S.month || t.date.slice(0, 7) === S.month) && (!S.from || t.date >= S.from) && (!S.to || t.date <= S.to));
       const qq = (S.q || '').toUpperCase();
       const flowIn = inP.filter((t) => (S.cat === 'All' || A.categorize({ ...t, cardKey: 'enbd_account' }, S.overrides) === S.cat) && (!qq || (t.desc + ' ' + (t.merchant || '') + ' ' + whoName(t)).toUpperCase().includes(qq)));
@@ -362,7 +362,7 @@
     }, 'link'));
   }
   function downloadReport(D, month) {
-    const html = window.PwaReport.document({ D, statements: S.statements, names: S.names, overrides: S.overrides }, month);
+    const html = window.PwaReport.document({ D, statements: D.statements, names: S.names, overrides: S.overrides }, month);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
     a.download = 'spending-report-' + (month || 'all') + '.html';
@@ -551,7 +551,7 @@
   function vReport(D) {
     if (!S.statements.length) return emptyState();
     const n = S.repN || 6;
-    const rpt = window.PwaReport.build({ D, statements: S.statements, names: S.names, overrides: S.overrides }, n);
+    const rpt = window.PwaReport.build({ D, statements: D.statements, names: S.names, overrides: S.overrides }, n);
     return h('div', { class: 'stack' }, card(h('div', { class: 'noprint' }, h('h2', null, 'Spending report'),
       h('p', { class: 'sub' }, 'A clean report of the last months with every transaction and its category, to share with an AI or an adviser. Press Save as PDF, then in the print window choose Save as PDF as the destination. It contains your transactions, names you added and card last digits only: check it before sharing.'),
       h('div', { class: 'row' }, h('label', { class: 'fld' }, h('span', { class: 'k' }, 'Months'), h('select', { 'aria-label': 'Months in the report', onchange: (e) => { S.repN = +e.target.value; render(); } }, [3, 6, 9, 12].map((m) => h('option', { value: m, selected: m === n }, m)))), btn('Save as PDF', () => window.print())))), h('div', { class: 'rptwrap' }, rpt));

@@ -124,7 +124,19 @@
     return { accounts, pairs, movedTotal, movedTracked };
   }
 
+  // The same account activity can arrive in two statements (a monthly one and a longer one) worded differently, so ids differ.
+  // Date, direction, amount and running balance are the same in both: keep each once, preferring the shorter statement.
+  function dedupBanks(statements) {
+    const seen = new Set(), keep = {};
+    statements.filter((s) => isBank(s.cardKey)).sort((a, b) => (day(a.period.to) - day(a.period.from)) - (day(b.period.to) - day(b.period.from))).forEach((s) => {
+      keep[s.id] = s.txns.filter((t) => { if (t.balance === undefined) return true; const k = [s.cardKey, t.date, t.dir, t.amount, t.balance].join('|'); if (seen.has(k)) return false; seen.add(k); return true; });
+    });
+    return statements.map((s) => (keep[s.id] && keep[s.id].length !== s.txns.length ? { ...s, txns: keep[s.id] } : s));
+  }
+
   function build(statements, opts) {
+    const original = statements;
+    statements = dedupBanks(statements);
     opts = opts || {};
     const today = opts.today, overrides = opts.overrides || {}, manual = opts.manualPaid || {};
     const { links, internal } = matchPayments(statements);
@@ -182,11 +194,11 @@
     }
     const commitment = r2(plans.reduce((a, p) => a + p.emi + p.fee, 0));
 
-    const bank = statements.filter((s) => s.cardKey === 'enbd_account').sort((a, b) => (a.period.to < b.period.to ? 1 : -1))[0] || null;
+    const bank = original.filter((s) => s.cardKey === 'enbd_account').sort((a, b) => (a.period.to < b.period.to ? 1 : -1))[0] || null;
     const india = indiaView(statements, rows);
     const billedDue = r2(dues.filter((d) => d.ccy === 'AED').reduce((a, d) => a + d.remaining, 0));
     const aedBalance = r2(dues.filter((d) => d.ccy === 'AED').reduce((a, d) => a + (d.limit ? d.used : d.balance), 0));
-    return { dues, rows, spend, byMonth, byCat, plans, commitment, links, bank, india, billedDue, aedBalance, latest };
+    return { statements, dues, rows, spend, byMonth, byCat, plans, commitment, links, bank, india, billedDue, aedBalance, latest };
   }
 
   const api = { build, categorize, CATEGORIES, matchPayments, isBank };
