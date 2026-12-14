@@ -6,20 +6,21 @@
   const isBank = (k) => BANKS.includes(k);
   const day = (iso) => Date.parse(iso + 'T00:00:00Z') / 86400000;
 
-  const CATEGORIES = ['Groceries', 'Dining', 'Fuel', 'Transport', 'Car care', 'Travel', 'Remittance', 'Family support', 'Own account', 'Bills & subscriptions', 'Government & fees', 'Insurance', 'Shopping', 'Leisure', 'Services', 'Installments', 'Bank fees', 'Transfers', 'Cash', 'Other'];
+  const CATEGORIES = ['Groceries', 'Dining', 'Fuel', 'Transport', 'Car care', 'Travel', 'Remittance', 'Family support', 'Own account', 'Bills & subscriptions', 'Government & fees', 'Insurance', 'Shopping', 'Leisure', 'Services', 'Health', 'Installments', 'Bank fees', 'Transfers', 'Cash', 'Other'];
   const RULES = [
     [/ASPORA/, 'Remittance'],
     [/AIR ARABIA|AIRLINE|FLYDUBAI|EMIRATES AIR|BOOKING\.COM|HOTEL|DTPC/, 'Travel'],
     [/ADNOC|ENOC|EPPCO|FUEL|PETROL|PETROLEUM|BPCL|SHELL/, 'Fuel'],
-    [/CAR WASH|CARS WASH/, 'Car care'],
-    [/SALIK|PARKING|VALET|TAXI|CAREEM|UBER|RTA|DARB|METRO/, 'Transport'],
+    [/CAR WASH|CARS WASH|CAR CARE|AUTO MAINT|MAINTENANCE|GARAGE|TYRE/, 'Car care'],
+    [/PHARMACY|CLINIC|MEDICAL|HOSPITAL|DENTAL/, 'Health'],
+    [/SALIK|PARKING|VALET|TAXI|CAREEM|UBER|\bRTA\b|DARB|METRO/, 'Transport'],
     [/NOON ONE|NETFLIX|SPOTIFY|APPLE\.COM|GOOGLE|ANGHAMI|E& DIGITAL|ETISALAT|DU TELE|\bDU\b/, 'Bills & subscriptions'],
     [/DIGITAL DUBAI|FINANCE DEPART|DEWA|MUNICIPAL|GOVERNMENT/, 'Government & fees'],
     [/FIDELITY UNITED|INSURANCE|TAKAFUL|ASSURANCE/, 'Insurance'],
     [/SUPERMARKET|HYPERMARKET|HYPER MA|SUPERMARK|GROC|MINI MART|MARKET|UNION COOP|COOP|VIVA|LULU|CARREFOUR|NOON MINUTES|SPINNEYS|WAITROSE/, 'Groceries'],
-    [/SMILES FOOD|CAFE|REST\b|RESTAURANT|OVEN|BAKERY|CONFECTION|MAJLIS|BALI|QLUB|LOKMET|KITCHEN|COFFEE|PIZZA|BURGER|TALABAT|DELIVEROO/, 'Dining'],
+    [/SMILES FOOD|CAFE|REST\b|RESTAURAN|\bRES\b|OVEN|BAKERY|CONFECTION|MAJLIS|BALI|QLUB|LOKMET|KITCHEN|COFFEE|PIZZA|BURGER|TALABAT|DELIVEROO/, 'Dining'],
     [/IRONI|IRONING|LAUNDRY|TAILOR|SALON|BARBER/, 'Services'],
-    [/PARK\b|ULTRA PARK|CINEMA|VOX|GAME/, 'Leisure'],
+    [/PARK\b|ULTRA PARK|CINEMA|VOX|GAME|ENTERTAINMENT/, 'Leisure'],
     [/AMAZON|NOON\b|NAMSHI|SHEIN|IKEA|SHARAF|JUMBO/, 'Shopping'],
   ];
   function categorize(t, overrides) {
